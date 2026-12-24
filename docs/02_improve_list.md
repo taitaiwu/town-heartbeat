@@ -17,9 +17,9 @@
 | 編號 | 項目 | 類別 | 優先 | 狀態 | 結果 |
 |---|---|---|---|---|---|
 | D-01 | 申請 TDX 與 LINE Developers 帳號 | 文件與設定 | 高 | 待辦 | |
-| D-02 | 根目錄 README 與計畫同步 | 文件與設定 | 高 | 待辦 | |
-| D-03 | 建立 `docs/README.md` | 文件與設定 | 低 | 不處理 | 文件數量少，不需要索引；已從 `AGENTS.md` 移除閱讀要求（使用者決定，2026-12-24，待提交） |
-| D-04 | 調整 `AGENTS.md` 中不適用的沿用規則 | 文件與設定 | 中 | 完成 | 刪除歷史頁、YouBike 欄位與即時快取規則，檔名改為 `timetable.py`、`data/timetable/`；已確認舊名稱不再出現（待提交） |
+| D-02 | 根目錄 README 與計畫同步 | 文件與設定 | 高 | 完成 | 依七天範圍改寫功能與資料來源，補上技術與執行方式；站內連結檢查通過（待提交） |
+| D-03 | 建立 `docs/README.md` | 文件與設定 | 低 | 不處理 | 文件數量少，不需要索引；已從 `AGENTS.md` 移除閱讀要求（使用者決定，2026-12-24，`2cd02c2`） |
+| D-04 | 調整 `AGENTS.md` 中不適用的沿用規則 | 文件與設定 | 中 | 完成 | 刪除歷史頁、YouBike 欄位與即時快取規則，檔名改為 `timetable.py`、`data/timetable/`；已確認舊名稱不再出現（`2cd02c2`） |
 | F-01 | Solara 空白頁部署到 Render，並從 LINE 開啟 | 功能 | 高 | 進行中 | |
 | F-02 | 取得並整理三鄉班表 | 功能 | 高 | 待辦 | |
 | F-03 | 計算下一班車與末班車 | 功能 | 高 | 待辦 | |
@@ -44,21 +44,13 @@
 - **驗收**：TDX 金鑰能成功取得 token；LINE Developers 後台可看到 MINI App channel；`git grep` 找不到金鑰內容。
 - **風險**：TDX 審核時間不明。若第 1 天結束仍未取得，F-02 改用客運業者公告的時刻表。
 
-### D-02 根目錄 README 與計畫同步
-
-- **現況**：`README.md` 有兩處與計畫不一致：
-  - 「預定功能」仍列出幽靈班次，資料來源仍寫即時動態。
-  - 沒有寫 Solara 與 Render。
-- **做法**：依七天範圍改寫預定功能與資料來源，並補上技術說明。
-- **驗收**：README 的站內連結都能開啟，功能範圍與 `01_plan.md` 的「一週版的製作範圍」一致。
-
 ## 功能
 
 ### F-01 Solara 空白頁部署到 Render，並從 LINE 開啟
 
 - **現況**：空白頁已建立，尚未部署。Solara 頁面能否在 LINE 內正常開啟，以及能否搭配 LIFF SDK，都還沒驗證。
 - **做法**：
-  1. 新增 `app.py`、`requirements.txt`、`.gitignore`，頁面只放標題。（已完成，待提交）
+  1. 新增 `app.py`、`requirements.txt`、`.gitignore`，頁面只放標題。（已完成，`2cd02c2`）
   2. 部署到 Render，取得 HTTPS 網址。Build Command：`pip install -r requirements.txt`；Start Command：`solara run app.py --host=0.0.0.0 --port=$PORT --production`；環境變數 `PYTHON_VERSION` 設為 3.13 的完整版本號。
   3. 將網址填入 LINE MINI App 開發版的 Endpoint URL，用手機開啟。
   4. 測試能否在頁面載入 LIFF SDK 並完成初始化。

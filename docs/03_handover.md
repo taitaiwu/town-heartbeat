@@ -4,10 +4,11 @@
 
 ## 2026-12-24 上午：空白頁完成本機測試，等待部署（F-01）
 
-- **分支**：`main`，最新 commit 為 `27dc572`。本段所列檔案與 `docs/02_improve_list.md`、本檔都尚未提交。GitHub 遠端目前沒有任何分支，表示尚未 push。
+- **分支**：`main`，最新 commit 為 `2cd02c2`，尚未 push，GitHub 遠端沒有這個 commit。D-02 的文件同步（`README.md`、`01_plan.md`、`02_improve_list.md` 與本檔）尚未提交。
 - **已完成**：
   - 新增 `app.py`（只有標題的 Solara 頁面）、`requirements.txt`、`.gitignore`。
   - `AGENTS.md` 移除閱讀 `docs/README.md` 的要求（D-03），並改成符合本專題的規則（D-04）。
+  - `README.md` 與七天版計畫同步（D-02）；`01_plan.md` 更新兩項待確認事項。
 - **驗證**：Python 3.13 全新環境安裝成功，`pip check` 無衝突；App 回傳 HTTP 200，Edge 無頭模式約 3 秒後顯示標題與說明文字。頁面會先出現「Loading app」，自動截圖時要等內容出現。尚未在 Render 與 LINE 測試。
 - **決定**：
   - 使用 `solara`、`plotly`、`duckdb` 三個套件。（user，2026-12-24）
@@ -15,7 +16,7 @@
   - `AGENTS.md` 不是課程規範，可依本專題調整（D-04）。（user，2026-12-24）
   - 班表程式與資料夾命名為 `timetable.py`、`data/timetable/`，目前都還沒建立。（agent，2026-12-24）
 - **下一步**：
-  1. 使用者檢查並提交變更、推上 GitHub。
+  1. 使用者檢查並提交 D-02 的文件變更，推上 GitHub。
   2. 依 F-01 的設定部署到 Render，用手機開啟網址。
   3. 使用者完成 D-01，再將 Render 網址填入 LINE MINI App 測試。
 
