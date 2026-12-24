@@ -1,0 +1,44 @@
+# 交接紀錄
+
+最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
+
+## 2026-12-24 上午：空白頁完成本機測試，等待部署（F-01）
+
+- **分支**：`main`，最新 commit 為 `27dc572`。本段所列檔案與 `docs/02_improve_list.md`、本檔都尚未提交。GitHub 遠端目前沒有任何分支，表示尚未 push。
+- **已完成**：
+  - 新增 `app.py`（只有標題的 Solara 頁面）、`requirements.txt`、`.gitignore`。
+  - `AGENTS.md` 移除閱讀 `docs/README.md` 的要求（D-03），並改成符合本專題的規則（D-04）。
+- **驗證**：Python 3.13 全新環境安裝成功，`pip check` 無衝突；App 回傳 HTTP 200，Edge 無頭模式約 3 秒後顯示標題與說明文字。頁面會先出現「Loading app」，自動截圖時要等內容出現。尚未在 Render 與 LINE 測試。
+- **決定**：
+  - 使用 `solara`、`plotly`、`duckdb` 三個套件。（user，2026-12-24）
+  - `solara==1.62.1`、`plotly==5.24.1` 沿用使用者另一個 App 的版本，不用最新版。（agent，2026-12-24）
+  - `AGENTS.md` 不是課程規範，可依本專題調整（D-04）。（user，2026-12-24）
+  - 班表程式與資料夾命名為 `timetable.py`、`data/timetable/`，目前都還沒建立。（agent，2026-12-24）
+- **下一步**：
+  1. 使用者檢查並提交變更、推上 GitHub。
+  2. 依 F-01 的設定部署到 Render，用手機開啟網址。
+  3. 使用者完成 D-01，再將 Render 網址填入 LINE MINI App 測試。
+
+## 2026-12-24：規劃完成，尚未開始寫程式（下一步 D-01、F-01）
+
+- **分支**：`main`，最新 commit 為 `27dc572`。新增的 `docs/02_improve_list.md` 與本檔尚未提交。
+- **已完成**：
+  - 專題計畫改為七天版，架構定為 Solara + Render，見 `01_plan.md`。
+  - 根目錄 `README.md` 初版，內容尚未與最新計畫同步（D-02）。
+  - 依 `AGENTS.md` 的格式建立改善計畫與本檔。
+- **驗證**：目前只有文件，沒有可執行的程式，也沒有跑過測試。TDX 涵蓋率、Render 部署，以及 Solara 與 LINE 的搭配都還沒實測。
+- **決定**：
+  - 執行時間為七天。（user，2026-12-24）
+  - 使用 Solara + Render。（user，2026-12-24）
+  - LINE MINI App 以個人名義申請。（user，2026-12-24）
+  - 幽靈班次移到後續擴充（F-08）。（agent 提議、user 同意，2026-12-24）
+  - 七天版的優先順序與每日安排。（agent，2026-12-24，user 可調整）
+- **注意**：
+  - `AGENTS.md` 提到的 `history.py`、`tdx.py` 與資料夾在本 repo 都還不存在（D-04）。
+  - 開發時不要直接呼叫 TDX，不要寫背景輪詢。
+  - 新增套件前要先取得使用者同意；commit 與 push 由使用者執行。
+- **下一步**：
+  1. 使用者申請 TDX 與 LINE Developers 帳號（D-01）。
+  2. 同時進行 F-01：先請使用者同意套件清單，再建立 Solara 空白頁並部署到 Render。
+  3. 取得金鑰後，實測三鄉班表涵蓋率（F-02）。第 1 天結束時，依結果決定使用 TDX 或人工整理。
+  4. 同步 `README.md` 的功能範圍、資料來源與技術說明（D-02）。

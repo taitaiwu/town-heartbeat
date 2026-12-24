@@ -8,25 +8,26 @@
 ## 檔案結構
 
 - `docs/`：專案說明文件
+- `app.py`：Solara 頁面
+- `timetable.py`（尚未建立）：讀取班表、計算下一班車與末班車
+- `data/timetable/`（尚未建立）：整理好的班表 Parquet 檔
 
 ## DuckDB 規則
 
 1. **DuckDB 固定 1.5.6**（`requirements.txt` 的 `duckdb==1.5.6`）。不要升級到 2.x：Python API 與空間函式的寫法不同。
 2. **使用者輸入的任何值（下拉選單、滑桿、文字框、網址參數）都用參數化查詢傳進 SQL**：`cur.execute("… WHERE 欄 = ?", [值])`。禁止用 f-string、`+`、`format()` 把使用者的值接進 SQL 字串。
-3. 連線放在 `history.py` 的模組層級，伺服器啟動時建一次；每次查詢用 `_con.cursor()` 開自己的 cursor。
-4. App 裡不要 `INSTALL`／`LOAD` spatial 或其他擴充功能。需要空間運算時，在 notebook 算好、存成 Parquet 再放進 `data/history/`；真的需要時，先說明理由（擴充功能有數十 MB，Render 每次重啟都要重新下載）並取得我的同意。
-5. 切小時、切日之前先轉臺灣時間：`timezone('Asia/Taipei', 抓取時間)`。Render 的時鐘是 UTC。
-6. 歷史頁要標示資料的時間範圍、快照數，並寫明「不是即時資料、不會自動更新」。
-7. `history.py` 建完表就執行 `SET enable_external_access = false`（關掉讀檔與連網），**不要移除**。要讀的 Parquet 都寫在建表那一段；之後的查詢讀不到檔案。
+3. 連線放在 `timetable.py` 的模組層級，伺服器啟動時建一次；每次查詢用 `_con.cursor()` 開自己的 cursor。
+4. App 裡不要 `INSTALL`／`LOAD` spatial 或其他擴充功能。需要空間運算時，在 notebook 算好、存成 Parquet 再放進 `data/timetable/`；真的需要時，先說明理由（擴充功能有數十 MB，Render 每次重啟都要重新下載）並取得我的同意。
+5. 計算倒數、判斷平日或假日之前，先取得臺灣時間（`Asia/Taipei`）。Render 的時鐘是 UTC。
+6. `timetable.py` 建完表就執行 `SET enable_external_access = false`（關掉讀檔與連網），**不要移除**。要讀的 Parquet 都寫在建表那一段；之後的查詢讀不到檔案。
 
 ## TDX 額度規則（基礎會員每月 3 點，每把金鑰每分鐘 5 次）
 
 1. **金鑰只從環境變數讀取**（`TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`），不得寫進程式碼、README、測試檔或 commit。
-2. **開發時不要呼叫 API。** 環境變數 `TDX_MODE` 不是 `live` 時讀 `data/snapshot/`。Solara 每次熱重載都會清掉記憶體裡的快取，開發時直接呼叫 API 會大量扣點。
-3. **快取是全站共用的**（寫在 `tdx.py` 的模組層級），即時資料至少 3 分鐘才呼叫一次。不要改成每位使用者各一份，也不要把 `快取分鐘` 改小；需要改時，先說明理由與額度估算並取得我的同意。
-4. **不要寫背景輪詢**（伺服器啟動就開始、沒人看也在跑的 `while True`、`threading.Timer`、排程）。頁面的自動更新只能跟著使用者的頁面走（`use_定時檢查`），而且只是重新讀快取。
-5. 呼叫 TDX 一律加 `Accept-Encoding: gzip` 與 `$select`。
-6. API 失敗時，畫面要顯示最後一次成功的資料，並清楚標示資料時間與失敗原因，不能讓使用者把舊資料當成即時資料。
+2. **App 不呼叫 TDX，只讀 `data/timetable/` 的檔案。** 班表用手動執行的程式下載一次後存檔；執行前先說明預計呼叫次數並取得我的同意。
+3. **不要寫背景輪詢**（伺服器啟動就開始、沒人看也在跑的 `while True`、`threading.Timer`、排程）。畫面上的倒數只能跟著使用者的頁面走，而且不重新下載資料。
+4. 呼叫 TDX 一律加 `Accept-Encoding: gzip` 與 `$select`。
+5. 下載失敗時顯示失敗原因，並保留原有的班表檔，不要用空資料或不完整的資料覆蓋。
 
 ## 程式撰寫規則
 
@@ -34,14 +35,13 @@
 2. 以初學者看得懂為原則：一個函式只做一件事，避免過長的鏈式呼叫。
 3. 圖表用 Plotly（`solara.FigurePlotly`），不要用 matplotlib。部署環境沒有中文字型，matplotlib 的中文會變成方框。
 4. 讀檔放在元件外面，不要每次操作都重新讀檔。
-5. 讀 CSV 時，`sno`、`act` 這類代碼欄位要指定為字串（`dtype={"sno": str, "act": str}`）。
-6. 需要新增套件時，先說明理由並取得我的同意，再寫進 `requirements.txt` 並固定版本。
-7. **API 金鑰、token、密碼不得寫進程式碼或 commit。** 需要時從環境變數讀取（Codespaces secrets、Render 的 Environment Variables）。
+5. 需要新增套件時，先說明理由並取得我的同意，再寫進 `requirements.txt` 並固定版本。
+6. **API 金鑰、token、密碼不得寫進程式碼或 commit。** 需要時從環境變數讀取（Codespaces secrets、Render 的 Environment Variables）。
 
 ## 資料判讀原則
 
 - 不要只憑欄位名稱猜測欄位的意義、單位或統計範圍。請先實際檢查資料內容，必要時查資料來源的官方說明，再列出你的判斷與依據；不確定時直接說不確定。
-- 頁面上要標示資料來源與資料時間。
+- 頁面上要標示班表來源與資料日期，並寫明「依班表計算，不是即時動態」。班表過期時停止倒數。
 
 ## 協作方式
 
@@ -52,7 +52,7 @@
 
 ## 文件維護：改善計畫與交接紀錄
 
-開始工作前，先讀 `docs/README.md`、`docs/02_improve_list.md` 的狀態總覽，以及 `docs/03_handover.md` 最前面一段。檔案不存在時，依下方格式建立。
+開始工作前，先讀 `docs/02_improve_list.md` 的狀態總覽，以及 `docs/03_handover.md` 最前面一段。檔案不存在時，依下方格式建立。
 
 ## 改善計畫 `docs/02_improve_list.md`
 
