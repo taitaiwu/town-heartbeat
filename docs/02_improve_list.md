@@ -48,7 +48,7 @@
 
 ### F-01 Solara 空白頁部署到 Render，並從 LINE 開啟
 
-- **現況**：空白頁已用 Docker 部署到 Render（<https://town-heartbeat.onrender.com/>），手機瀏覽器與 LINE 都看得到標題（使用者回報，2026-12-24）。能否搭配 LIFF SDK 還沒驗證。
+- **現況**：空白頁已用 Docker 部署到 Render（<https://town-heartbeat.onrender.com/>），手機瀏覽器與 LINE 都看得到標題（使用者回報，2026-12-24）。LIFF SDK 在本機的一般瀏覽器可初始化，在 LINE 內還沒驗證。
 - **做法**：
   1. 新增 `app.py`、`requirements.txt`、`.gitignore`，頁面只放標題。（已完成，`2cd02c2`）
   2. 部署到 Render，取得 HTTPS 網址。以 Docker 部署：Render 的 Language 選 Docker，讀取根目錄的 `Dockerfile`，不需填 Build Command、Start Command 或 `PYTHON_VERSION`。（已完成，`76b568f`）
@@ -56,7 +56,8 @@
   4. 測試能否在頁面載入 LIFF SDK 並完成初始化。
 - **進度**：2026-12-24 在本機以 Python 3.13 的全新環境安裝 `requirements.txt`，啟動後回傳 HTTP 200；以 Edge 無頭模式開啟，約 3 秒後顯示標題與說明文字。
 - **進度**：2026-12-24 新增 `Dockerfile`、`.dockerignore`（`76b568f`），本機 Docker 測試通過，並由使用者部署到 Render。同日 agent 檢查 Render 網址：回傳 HTTP 200，Edge 無頭模式約 5 秒後顯示標題與說明文字（非休眠後的首次開啟）。
-- **未完成**：做法 4 的 LIFF SDK 初始化測試（需要開發版的 LIFF ID）。
+- **進度**：2026-12-24 新增 `liff_status.vue`，由 `app.py` 載入並顯示 LIFF SDK 初始化結果（待提交）。本機 Docker 以 Edge 無頭模式測試：初始化成功，SDK 2.32.1；分享功能在一般瀏覽器為不可用。
+- **未完成**：部署後從 LINE 開啟，記錄 LIFF SDK 初始化結果與分享功能是否可用。開發版 LIFF 網址：<https://miniapp.line.me/2013395650-dV7cghZf>。
 - **已決定**：改用 Docker 部署。（使用者，2026-12-24）
 - **驗收**：手機瀏覽器與 LINE 都能看到標題頁，並記錄 LIFF SDK 初始化成功或失敗。
 - **風險**：若 LIFF SDK 無法搭配，F-06 的分享功能改用一般連結；若 LINE 無法開啟頁面，先完成瀏覽器版。

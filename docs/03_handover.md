@@ -2,6 +2,19 @@
 
 最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
 
+## 2026-12-24 上午（四）：LIFF SDK 在本機初始化成功，等待 LINE 內測試（F-01）
+
+- **分支**：`main`，`e3101c7` 與 `a9da80e` 尚未 push。`app.py`、`liff_status.vue` 與這次的 `docs/` 更新尚未提交。
+- **程式**：新增 `liff_status.vue`（載入 LIFF SDK、初始化並顯示結果）；`app.py` 加入開發版 LIFF ID 並顯示這個元件。
+- **驗證**：本機 Docker 以 Edge 無頭模式開啟，顯示「初始化成功」，SDK 2.32.1，分享功能不可用。主控台只有網址不是 Endpoint URL 的警告，屬本機測試的正常情況。尚未在 LINE 內測試。
+- **注意**：
+  - Solara 只執行 `.vue` 檔 `module.exports` 裡的程式，常數寫在外面會讀不到。
+  - Solara 頁面使用 RequireJS，SDK 不會建立 `window.liff`，要用 `requirejs(["liff"])` 取得。
+- **下一步**：
+  1. 使用者提交並 push，等 Render 部署完成後從 LINE 開啟，將畫面上的結果記到 F-01。
+  2. 使用者在電腦設定 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`，同意呼叫次數後測試取得 token（D-01）。
+  3. D-01 完成後開始 F-02。
+
 ## 2026-12-24 上午（三）：空白頁已部署到 Render，手機與 LINE 都可開啟，等待 LIFF SDK 測試（F-01、D-01）
 
 - **分支**：`main`，`76b568f` 已 push，`a9da80e` 尚未 push。之後的 `docs/` 更新尚未提交。
