@@ -1,0 +1,30 @@
+# 不要放進映像檔的檔案
+
+# 金鑰與密碼：絕對不能放進映像檔
+.env
+.env.*
+**/*.key
+
+# Git 紀錄與文件，執行 App 時用不到
+.git
+.gitignore
+docs/
+*.md
+
+# Docker 設定檔本身
+Dockerfile
+.dockerignore
+
+# Python 暫存檔與虛擬環境
+**/__pycache__/
+**/*.pyc
+.venv/
+venv/
+
+# Jupyter 筆記本與暫存檔
+**/*.ipynb
+**/.ipynb_checkpoints/
+
+# 作業系統產生的檔案
+**/.DS_Store
+**/Thumbs.db

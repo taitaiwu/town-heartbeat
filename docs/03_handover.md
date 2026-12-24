@@ -2,6 +2,18 @@
 
 最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
 
+## 2026-12-24 上午（二）：Docker 設定檔完成本機測試，等待部署（F-01）
+
+- **分支**：`main`，最新 commit 為 `3110de4`。`Dockerfile`、`.dockerignore` 與 `docs/` 兩份文件的更新尚未提交。
+- **已完成**：新增 `Dockerfile`（`python:3.13-slim`，連接埠讀取 `PORT`，未設定時為 10000）與 `.dockerignore`（排除 `.env`、金鑰、`.git`、文件與 notebook）。
+- **驗證**：本機建置成功，`pip check` 無衝突。以 `PORT=12345`、記憶體上限 512 MB 啟動，回傳 HTTP 200；Edge 無頭模式顯示標題與說明文字；沒有瀏覽器連線時記憶體約 81 MB；容器可正常停止（exit 0）。尚未在 Render 與 LINE 測試。
+- **決定**：改用 Docker 部署，取代原本的 Build Command／Start Command。（user，2026-12-24）
+- **注意**：`.dockerignore` 沒有排除的檔案都會進入映像檔，之後的 `timetable.py` 與 `data/timetable/` 會自動包含，不必改 `Dockerfile`。
+- **下一步**：
+  1. 使用者檢查 `git diff`，提交並 push。
+  2. 在 Render 建立 Web Service，Language 選 Docker，部署後用手機開啟網址。
+  3. 使用者完成 D-01，再將 Render 網址填入 LINE MINI App 測試。
+
 ## 2026-12-24 上午：空白頁完成本機測試，等待部署（F-01）
 
 - **分支**：`main`，最新 commit 為 `2cd02c2`，尚未 push，GitHub 遠端沒有這個 commit。D-02 的文件同步（`README.md`、`01_plan.md`、`02_improve_list.md` 與本檔）尚未提交。
