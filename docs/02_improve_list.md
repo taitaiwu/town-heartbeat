@@ -20,7 +20,7 @@
 | D-02 | 根目錄 README 與計畫同步 | 文件與設定 | 高 | 完成 | 依七天範圍改寫功能與資料來源，補上技術與執行方式；站內連結檢查通過（待提交） |
 | D-03 | 建立 `docs/README.md` | 文件與設定 | 低 | 不處理 | 文件數量少，不需要索引；已從 `AGENTS.md` 移除閱讀要求（使用者決定，2026-12-24，`2cd02c2`） |
 | D-04 | 調整 `AGENTS.md` 中不適用的沿用規則 | 文件與設定 | 中 | 完成 | 刪除歷史頁、YouBike 欄位與即時快取規則，檔名改為 `timetable.py`、`data/timetable/`；已確認舊名稱不再出現（`2cd02c2`） |
-| F-01 | Solara 空白頁部署到 Render，並從 LINE 開啟 | 功能 | 高 | 進行中 | |
+| F-01 | Solara 空白頁部署到 Render，並從 LINE 開啟 | 功能 | 高 | 完成 | 以 Docker 部署到 <https://town-heartbeat.onrender.com/>；手機瀏覽器與 LINE 都看得到標題，LIFF SDK 在一般瀏覽器與 LINE 內都初始化成功（使用者回報，2026-12-24，`76b568f`、`191693b`） |
 | F-02 | 取得並整理三鄉班表 | 功能 | 高 | 待辦 | |
 | F-03 | 計算下一班車與末班車 | 功能 | 高 | 待辦 | |
 | F-04 | 「今晚回家」頁面 | 功能 | 高 | 待辦 | |
@@ -36,7 +36,7 @@
 
 ### D-01 申請 TDX 與 LINE Developers 帳號
 
-- **現況**：TDX 與 LINE Developers 都已申請（使用者回報，2026-12-24）。開發用電腦尚未設定 TDX 環境變數，金鑰也還沒測試。LINE MINI App channel 已建立，開發版可從 LINE 開啟（使用者回報，2026-12-24）。F-02 需要前者，F-01 的 LINE 測試與 F-06 需要後者。
+- **現況**：TDX 與 LINE Developers 都已申請（使用者回報，2026-12-24）。開發用電腦尚未設定 TDX 環境變數，金鑰也還沒測試。LINE MINI App channel 已建立，開發版可從 LINE 開啟（使用者回報，2026-12-24）。F-02 需要前者，F-06 需要後者。
 - **做法**：
   1. 由使用者申請 TDX 會員並建立金鑰。
   2. 由使用者以個人名義建立 LINE Developers Provider 與 LINE MINI App channel，並決定對外顯示名稱。
@@ -45,22 +45,6 @@
 - **風險**：TDX 審核時間不明。若第 1 天結束仍未取得，F-02 改用客運業者公告的時刻表。
 
 ## 功能
-
-### F-01 Solara 空白頁部署到 Render，並從 LINE 開啟
-
-- **現況**：空白頁已用 Docker 部署到 Render（<https://town-heartbeat.onrender.com/>），手機瀏覽器與 LINE 都看得到標題（使用者回報，2026-12-24）。LIFF SDK 在本機的一般瀏覽器可初始化，在 LINE 內還沒驗證。
-- **做法**：
-  1. 新增 `app.py`、`requirements.txt`、`.gitignore`，頁面只放標題。（已完成，`2cd02c2`）
-  2. 部署到 Render，取得 HTTPS 網址。以 Docker 部署：Render 的 Language 選 Docker，讀取根目錄的 `Dockerfile`，不需填 Build Command、Start Command 或 `PYTHON_VERSION`。（已完成，`76b568f`）
-  3. 將網址填入 LINE MINI App 開發版的 Endpoint URL，用手機開啟。（已完成，2026-12-24）
-  4. 測試能否在頁面載入 LIFF SDK 並完成初始化。
-- **進度**：2026-12-24 在本機以 Python 3.13 的全新環境安裝 `requirements.txt`，啟動後回傳 HTTP 200；以 Edge 無頭模式開啟，約 3 秒後顯示標題與說明文字。
-- **進度**：2026-12-24 新增 `Dockerfile`、`.dockerignore`（`76b568f`），本機 Docker 測試通過，並由使用者部署到 Render。同日 agent 檢查 Render 網址：回傳 HTTP 200，Edge 無頭模式約 5 秒後顯示標題與說明文字（非休眠後的首次開啟）。
-- **進度**：2026-12-24 新增 `liff_status.vue`，由 `app.py` 載入並顯示 LIFF SDK 初始化結果（待提交）。本機 Docker 以 Edge 無頭模式測試：初始化成功，SDK 2.32.1；分享功能在一般瀏覽器為不可用。
-- **未完成**：部署後從 LINE 開啟，記錄 LIFF SDK 初始化結果與分享功能是否可用。開發版 LIFF 網址：<https://miniapp.line.me/2013395650-dV7cghZf>。
-- **已決定**：改用 Docker 部署。（使用者，2026-12-24）
-- **驗收**：手機瀏覽器與 LINE 都能看到標題頁，並記錄 LIFF SDK 初始化成功或失敗。
-- **風險**：若 LIFF SDK 無法搭配，F-06 的分享功能改用一般連結；若 LINE 無法開啟頁面，先完成瀏覽器版。
 
 ### F-02 取得並整理三鄉班表
 
@@ -102,8 +86,8 @@
 
 ### F-06 發布 LINE MINI App 與分享功能
 
-- **現況**：尚未實作。依賴 D-01、F-01 與 F-04。
-- **做法**：以未認證 MINI App 發布，並提供分享末班車資訊的按鈕。分享方式依 F-01 的測試結果選擇 LIFF SDK 或一般連結。
+- **現況**：分享功能尚未實作，依賴 F-04。LIFF SDK 已能在 LINE 內初始化（F-01）；`shareTargetPicker` 在 LINE 內是否可用尚未記錄，一般瀏覽器為不可用。開發版 LIFF 網址：<https://miniapp.line.me/2013395650-dV7cghZf>。頁面上的 LIFF 測試框（`liff_status.vue`）是暫時的，發布前要移除或改寫。
+- **做法**：以未認證 MINI App 發布，並提供分享末班車資訊的按鈕。`shareTargetPicker` 在 LINE 內可用時以 LIFF SDK 分享，否則改用一般連結。
 - **驗收**：沒有開發者權限的 LINE 使用者能開啟；分享的訊息能傳到另一個聊天室；相同查詢在 LINE 與瀏覽器的結果一致。
 
 ### F-07 年齡、人口變化、對照市與完整鄉鎮病歷
