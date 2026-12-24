@@ -2,15 +2,15 @@
 
 最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
 
-## 2026-12-24 上午（三）：空白頁已部署到 Render，等待手機與 LINE 測試（F-01）
+## 2026-12-24 上午（三）：空白頁已部署到 Render，手機與 LINE 都可開啟，等待 LIFF SDK 測試（F-01、D-01）
 
-- **分支**：`main`，`76b568f` 已 push。這次的 `docs/` 更新尚未提交。
-- **已完成**：使用者以 Docker 將空白頁部署到 Render。
-- **驗證**：部署成功為使用者回報，agent 沒有網址，未自行開啟確認。手機瀏覽器與 LINE 的顯示結果尚未記錄。
+- **分支**：`main`，`76b568f` 已 push，`a9da80e` 尚未 push。之後的 `docs/` 更新尚未提交。
+- **已完成**：使用者以 Docker 將空白頁部署到 <https://town-heartbeat.onrender.com/>，並申請好 TDX 與 LINE Developers。
+- **驗證**：使用者回報手機瀏覽器與 LINE（MINI App 開發版）都看得到標題；agent 以 Edge 無頭模式開啟網址，約 5 秒後顯示標題與說明文字。LIFF SDK 與 TDX 金鑰都尚未測試。
 - **下一步**：
-  1. 用手機瀏覽器開啟 Render 網址，確認看得到標題，並將網址與結果記到 F-01。
-  2. 使用者完成 D-01，將 Render 網址填入 LINE MINI App 開發版的 Endpoint URL，再測試 LIFF SDK 初始化。
-  3. 取得 TDX 金鑰後開始 F-02。
+  1. 使用者提供開發版的 LIFF ID，在頁面載入 LIFF SDK，部署後從 LINE 開啟，記錄初始化成功或失敗（F-01）。
+  2. 使用者在電腦設定 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`，同意呼叫次數後測試取得 token（D-01）。
+  3. D-01 完成後開始 F-02。
 
 ## 2026-12-24 上午（二）：Docker 設定檔完成本機測試，等待部署（F-01）
 

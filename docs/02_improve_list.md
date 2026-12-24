@@ -16,7 +16,7 @@
 
 | 編號 | 項目 | 類別 | 優先 | 狀態 | 結果 |
 |---|---|---|---|---|---|
-| D-01 | 申請 TDX 與 LINE Developers 帳號 | 文件與設定 | 高 | 待辦 | |
+| D-01 | 申請 TDX 與 LINE Developers 帳號 | 文件與設定 | 高 | 進行中 | |
 | D-02 | 根目錄 README 與計畫同步 | 文件與設定 | 高 | 完成 | 依七天範圍改寫功能與資料來源，補上技術與執行方式；站內連結檢查通過（待提交） |
 | D-03 | 建立 `docs/README.md` | 文件與設定 | 低 | 不處理 | 文件數量少，不需要索引；已從 `AGENTS.md` 移除閱讀要求（使用者決定，2026-12-24，`2cd02c2`） |
 | D-04 | 調整 `AGENTS.md` 中不適用的沿用規則 | 文件與設定 | 中 | 完成 | 刪除歷史頁、YouBike 欄位與即時快取規則，檔名改為 `timetable.py`、`data/timetable/`；已確認舊名稱不再出現（`2cd02c2`） |
@@ -36,7 +36,7 @@
 
 ### D-01 申請 TDX 與 LINE Developers 帳號
 
-- **現況**：尚未確認是否已有可用的 TDX 金鑰與 LINE Developers 帳號。F-02 需要前者，F-01 的 LINE 測試與 F-06 需要後者。
+- **現況**：TDX 與 LINE Developers 都已申請（使用者回報，2026-12-24）。開發用電腦尚未設定 TDX 環境變數，金鑰也還沒測試。LINE MINI App channel 已建立，開發版可從 LINE 開啟（使用者回報，2026-12-24）。F-02 需要前者，F-01 的 LINE 測試與 F-06 需要後者。
 - **做法**：
   1. 由使用者申請 TDX 會員並建立金鑰。
   2. 由使用者以個人名義建立 LINE Developers Provider 與 LINE MINI App channel，並決定對外顯示名稱。
@@ -48,15 +48,15 @@
 
 ### F-01 Solara 空白頁部署到 Render，並從 LINE 開啟
 
-- **現況**：空白頁已用 Docker 部署到 Render（使用者回報，2026-12-24）。手機瀏覽器的顯示結果尚未記錄；Solara 頁面能否在 LINE 內正常開啟，以及能否搭配 LIFF SDK，都還沒驗證。
+- **現況**：空白頁已用 Docker 部署到 Render（<https://town-heartbeat.onrender.com/>），手機瀏覽器與 LINE 都看得到標題（使用者回報，2026-12-24）。能否搭配 LIFF SDK 還沒驗證。
 - **做法**：
   1. 新增 `app.py`、`requirements.txt`、`.gitignore`，頁面只放標題。（已完成，`2cd02c2`）
   2. 部署到 Render，取得 HTTPS 網址。以 Docker 部署：Render 的 Language 選 Docker，讀取根目錄的 `Dockerfile`，不需填 Build Command、Start Command 或 `PYTHON_VERSION`。（已完成，`76b568f`）
-  3. 將網址填入 LINE MINI App 開發版的 Endpoint URL，用手機開啟。
+  3. 將網址填入 LINE MINI App 開發版的 Endpoint URL，用手機開啟。（已完成，2026-12-24）
   4. 測試能否在頁面載入 LIFF SDK 並完成初始化。
 - **進度**：2026-12-24 在本機以 Python 3.13 的全新環境安裝 `requirements.txt`，啟動後回傳 HTTP 200；以 Edge 無頭模式開啟，約 3 秒後顯示標題與說明文字。
-- **進度**：2026-12-24 新增 `Dockerfile`、`.dockerignore`（`76b568f`），本機 Docker 測試通過，並由使用者部署到 Render。
-- **未完成**：記錄 Render 網址與手機瀏覽器的顯示結果；做法 3、4 的 LINE 與 LIFF SDK 測試（需先完成 D-01）。
+- **進度**：2026-12-24 新增 `Dockerfile`、`.dockerignore`（`76b568f`），本機 Docker 測試通過，並由使用者部署到 Render。同日 agent 檢查 Render 網址：回傳 HTTP 200，Edge 無頭模式約 5 秒後顯示標題與說明文字（非休眠後的首次開啟）。
+- **未完成**：做法 4 的 LIFF SDK 初始化測試（需要開發版的 LIFF ID）。
 - **已決定**：改用 Docker 部署。（使用者，2026-12-24）
 - **驗收**：手機瀏覽器與 LINE 都能看到標題頁，並記錄 LIFF SDK 初始化成功或失敗。
 - **風險**：若 LIFF SDK 無法搭配，F-06 的分享功能改用一般連結；若 LINE 無法開啟頁面，先完成瀏覽器版。
