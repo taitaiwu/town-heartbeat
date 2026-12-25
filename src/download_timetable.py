@@ -5,7 +5,13 @@
 用法：
     python src/download_timetable.py 1            下載第 1 批（市區公車、公路客運站序）
     python src/download_timetable.py 2            下載第 2 批（經過三鄉的公路客運班表）
+    python src/download_timetable.py 3            下載第 3 批（全縣附近的公路客運站序）
+    python src/download_timetable.py 4            下載第 4 批（停靠彰化縣的公路客運班表）
     python src/download_timetable.py 1 --refresh  已經有檔案也重新下載
+    python src/download_timetable.py 4 --plan     只列出要呼叫幾次，不連網
+
+第 3、4 批用來擴展到全縣，存成檔名含 county 的新檔案，不影響三鄉的檔案。
+第 4 批需要 geopandas 與鄉鎮界圖資。
 
 每個檔案呼叫 TDX 一次。失敗時顯示原因並停止，不自動重試，也不覆蓋舊檔。
 """
@@ -43,6 +49,14 @@ MAX_ROWS = 10000
 # 涵蓋大城、芳苑、竹塘的矩形範圍，只用來粗略篩選，會包含部分鄰近鄉鎮
 LAT_MIN, LAT_MAX = 23.80, 24.06
 LON_MIN, LON_MAX = 120.21, 120.48
+
+# 涵蓋彰化縣陸地的矩形範圍（緯度下限、上限，經度下限、上限），會包含部分鄰近縣市
+COUNTY_AREA = (23.78, 24.21, 120.21, 120.69)
+COUNTY = "彰化縣"
+BOUNDARY_FILE = RAW_DIR / "town_boundary" / "TOWN_MOI_1140318.shp"
+
+# 篩選條件放在網址裡，路線太多時網址會過長，所以分批查詢
+ROUTES_PER_CALL = 60
 
 STOP_COLUMNS = (
     "RouteUID,RouteName,SubRouteUID,SubRouteName,"
@@ -158,15 +172,73 @@ def save_rows(file_name, path, row_filter, rows):
     temporary.replace(target)
 
 
-def area_filter():
-    """篩選至少有一站位於三鄉附近的路線。"""
+def area_filter(area=(LAT_MIN, LAT_MAX, LON_MIN, LON_MAX)):
+    """篩選至少有一站位於矩形範圍內的路線，預設是三鄉附近。"""
+    lat_min, lat_max, lon_min, lon_max = area
     return (
         "Stops/any(s:"
-        f" s/StopPosition/PositionLat ge {LAT_MIN}"
-        f" and s/StopPosition/PositionLat le {LAT_MAX}"
-        f" and s/StopPosition/PositionLon ge {LON_MIN}"
-        f" and s/StopPosition/PositionLon le {LON_MAX})"
+        f" s/StopPosition/PositionLat ge {lat_min}"
+        f" and s/StopPosition/PositionLat le {lat_max}"
+        f" and s/StopPosition/PositionLon ge {lon_min}"
+        f" and s/StopPosition/PositionLon le {lon_max})"
     )
+
+
+def make_route_filter(route_ids):
+    """組成只取回指定路線的篩選條件。"""
+    return " or ".join(f"RouteUID eq '{route_id}'" for route_id in route_ids)
+
+
+def split_routes(route_ids):
+    """把路線分成幾批，每批最多 ROUTES_PER_CALL 條。"""
+    return [
+        route_ids[start:start + ROUTES_PER_CALL]
+        for start in range(0, len(route_ids), ROUTES_PER_CALL)
+    ]
+
+
+def find_county_routes(rows):
+    """找出真的有站牌在彰化縣內的路線，去掉只經過鄰近縣市的路線。"""
+    # 只有第 4 批需要，放在這裡，其他批次就不必安裝 geopandas
+    import geopandas as gpd
+
+    if not BOUNDARY_FILE.exists():
+        raise DownloadError(f"找不到鄉鎮界圖資 {BOUNDARY_FILE}")
+    towns = gpd.read_file(BOUNDARY_FILE, encoding="utf-8")
+    towns = towns[towns["COUNTYNAME"] == COUNTY]
+    stops = [
+        (row["RouteUID"], stop["StopPosition"])
+        for row in rows
+        for stop in row["Stops"]
+    ]
+    points = gpd.GeoDataFrame(
+        {"route_id": [route_id for route_id, _ in stops]},
+        geometry=gpd.points_from_xy(
+            [position["PositionLon"] for _, position in stops],
+            [position["PositionLat"] for _, position in stops],
+        ),
+        crs=towns.crs,
+    )
+    inside = points.within(towns.union_all())
+    return sorted(set(points.loc[inside, "route_id"]))
+
+
+def get_county_schedule_jobs():
+    """從第 3 批的站序找出路線，每 ROUTES_PER_CALL 條查詢一次班表。"""
+    path = RAW_DIR / "intercity_stops_county.json"
+    if not path.exists():
+        raise DownloadError("找不到 intercity_stops_county.json，請先執行第 3 批")
+    rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
+    groups = split_routes(find_county_routes(rows))
+    return [
+        (
+            f"intercity_schedule_county_{number}.json",
+            "Schedule/InterCity",
+            SCHEDULE_COLUMNS,
+            make_route_filter(group),
+        )
+        for number, group in enumerate(groups, start=1)
+    ]
 
 
 def intercity_route_filter():
@@ -176,8 +248,7 @@ def intercity_route_filter():
         raise DownloadError("找不到 intercity_stops.json，請先執行第 1 批")
     rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
     route_ids = sorted({row["RouteUID"] for row in rows})
-    conditions = [f"RouteUID eq '{route_id}'" for route_id in route_ids]
-    return " or ".join(conditions)
+    return make_route_filter(route_ids)
 
 
 def get_jobs(batch):
@@ -195,6 +266,17 @@ def get_jobs(batch):
                 area_filter(),
             ),
         ]
+    if batch == "3":
+        return [
+            (
+                "intercity_stops_county.json",
+                "StopOfRoute/InterCity",
+                STOP_COLUMNS,
+                area_filter(COUNTY_AREA),
+            )
+        ]
+    if batch == "4":
+        return get_county_schedule_jobs()
     routes = intercity_route_filter()
     return [
         ("intercity_schedule.json", "Schedule/InterCity", SCHEDULE_COLUMNS, routes),
@@ -202,7 +284,7 @@ def get_jobs(batch):
     ]
 
 
-def run_batch(batch, refresh):
+def run_batch(batch, refresh, plan_only=False):
     """依序下載一批資料。"""
     jobs = get_jobs(batch)
     if not refresh:
@@ -211,7 +293,11 @@ def run_batch(batch, refresh):
         print("檔案都已存在，沒有呼叫 TDX。要重新下載請加上 --refresh")
         return
 
-    print(f"預計呼叫 TDX {len(jobs)} 次")
+    print(f"預計呼叫 TDX {len(jobs)} 次，另加登入 1 次")
+    if plan_only:
+        for file_name, path, _, _ in jobs:
+            print(f"  {path} → {file_name}")
+        return
     token = get_token()
     for index, (file_name, path, columns, row_filter) in enumerate(jobs):
         if index > 0:
@@ -226,14 +312,15 @@ def run_batch(batch, refresh):
 def main():
     arguments = sys.argv[1:]
     refresh = "--refresh" in arguments
-    batches = [item for item in arguments if item != "--refresh"]
-    if batches not in (["1"], ["2"]):
+    plan_only = "--plan" in arguments
+    batches = [item for item in arguments if item not in ("--refresh", "--plan")]
+    if batches not in (["1"], ["2"], ["3"], ["4"]):
         print(__doc__)
         return 1
 
     load_env_file()
     try:
-        run_batch(batches[0], refresh)
+        run_batch(batches[0], refresh, plan_only)
     except DownloadError as error:
         print(f"下載失敗，已停止。原有檔案保留不變。\n原因：{error}")
         return 1
