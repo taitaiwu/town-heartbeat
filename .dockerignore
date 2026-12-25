@@ -28,3 +28,7 @@ venv/
 # 作業系統產生的檔案
 **/.DS_Store
 **/Thumbs.db
+
+# TDX 原始回應與下載程式，執行 App 時用不到
+data/raw/
+download_timetable.py
