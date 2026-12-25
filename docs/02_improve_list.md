@@ -16,7 +16,7 @@
 
 | 編號 | 項目 | 類別 | 優先 | 狀態 | 結果 |
 |---|---|---|---|---|---|
-| D-01 | 申請 TDX 與 LINE Developers 帳號 | 文件與設定 | 高 | 進行中 | |
+| D-01 | 申請 TDX 與 LINE Developers 帳號 | 文件與設定 | 高 | 完成 | TDX 金鑰存於本機 `.env`（不進 git），測試取得 token 成功；git 紀錄中沒有金鑰；LINE MINI App 開發版可從 LINE 開啟（2026-12-24，不需提交程式） |
 | D-02 | 根目錄 README 與計畫同步 | 文件與設定 | 高 | 完成 | 依七天範圍改寫功能與資料來源，補上技術與執行方式；站內連結檢查通過（待提交） |
 | D-03 | 建立 `docs/README.md` | 文件與設定 | 低 | 不處理 | 文件數量少，不需要索引；已從 `AGENTS.md` 移除閱讀要求（使用者決定，2026-12-24，`2cd02c2`） |
 | D-04 | 調整 `AGENTS.md` 中不適用的沿用規則 | 文件與設定 | 中 | 完成 | 刪除歷史頁、YouBike 欄位與即時快取規則，檔名改為 `timetable.py`、`data/timetable/`；已確認舊名稱不再出現（`2cd02c2`） |
@@ -34,15 +34,7 @@
 
 ## 文件與設定問題
 
-### D-01 申請 TDX 與 LINE Developers 帳號
-
-- **現況**：TDX 與 LINE Developers 都已申請（使用者回報，2026-12-24）。開發用電腦尚未設定 TDX 環境變數，金鑰也還沒測試。LINE MINI App channel 已建立，開發版可從 LINE 開啟（使用者回報，2026-12-24）。F-02 需要前者，F-06 需要後者。
-- **做法**：
-  1. 由使用者申請 TDX 會員並建立金鑰。
-  2. 由使用者以個人名義建立 LINE Developers Provider 與 LINE MINI App channel，並決定對外顯示名稱。
-  3. 金鑰設為環境變數 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`，不寫進檔案或 commit。
-- **驗收**：TDX 金鑰能成功取得 token；LINE Developers 後台可看到 MINI App channel；`git grep` 找不到金鑰內容。
-- **風險**：TDX 審核時間不明。若第 1 天結束仍未取得，F-02 改用客運業者公告的時刻表。
+目前沒有未完成的項目。
 
 ## 功能
 
