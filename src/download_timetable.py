@@ -3,9 +3,9 @@
 這支程式只能手動執行，App 不會用到它。
 
 用法：
-    python download_timetable.py 1            下載第 1 批（市區公車、公路客運站序）
-    python download_timetable.py 2            下載第 2 批（經過三鄉的公路客運班表）
-    python download_timetable.py 1 --refresh  已經有檔案也重新下載
+    python src/download_timetable.py 1            下載第 1 批（市區公車、公路客運站序）
+    python src/download_timetable.py 2            下載第 2 批（經過三鄉的公路客運班表）
+    python src/download_timetable.py 1 --refresh  已經有檔案也重新下載
 
 每個檔案呼叫 TDX 一次。失敗時顯示原因並停止，不自動重試，也不覆蓋舊檔。
 """
@@ -21,7 +21,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-PROJECT_DIR = Path(__file__).resolve().parent
+# 這支程式在 src/ 裡，專案根目錄是上一層
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = PROJECT_DIR / "data" / "raw"
 
 TOKEN_URL = (
@@ -40,8 +41,8 @@ SECONDS_BETWEEN_CALLS = 13
 MAX_ROWS = 10000
 
 # 涵蓋大城、芳苑、竹塘的矩形範圍，只用來粗略篩選，會包含部分鄰近鄉鎮
-LAT_MIN, LAT_MAX = 23.80, 24.03
-LON_MIN, LON_MAX = 120.23, 120.48
+LAT_MIN, LAT_MAX = 23.80, 24.06
+LON_MIN, LON_MAX = 120.21, 120.48
 
 STOP_COLUMNS = (
     "RouteUID,RouteName,SubRouteUID,SubRouteName,"

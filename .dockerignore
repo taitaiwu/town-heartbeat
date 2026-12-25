@@ -31,4 +31,4 @@ venv/
 
 # TDX 原始回應與下載程式，執行 App 時用不到
 data/raw/
-download_timetable.py
+src/download_timetable.py
