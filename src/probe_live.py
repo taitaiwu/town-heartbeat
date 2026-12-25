@@ -1,0 +1,234 @@
+"""實測 TDX 公路客運預估到站（N1），記錄筆數、傳輸量與欄位內容。
+
+這支程式只能手動執行，App 不會用到它。每次執行前要先取得使用者同意。
+
+用法：
+    python src/probe_live.py                只顯示計畫，不連網
+    python src/probe_live.py run 2          呼叫 TDX 2 次，中間間隔 65 秒
+    python src/probe_live.py run 1          呼叫 TDX 1 次（備用）
+    python src/probe_live.py show 檔案...   重新整理已存的檔案，不連網
+
+每次呼叫的原始回應會先存到 data/raw/，檔名含時間，不會覆蓋舊檔。
+失敗時顯示原因並停止，不自動重試。
+"""
+
+import json
+import sys
+import time
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import duckdb
+
+from download_timetable import (
+    MAX_ROWS,
+    PROJECT_DIR,
+    RAW_DIR,
+    TAIWAN_TIME,
+    DownloadError,
+    call_tdx,
+    get_token,
+    load_env_file,
+)
+
+LIVE_PATH = "EstimatedTimeOfArrival/InterCity"
+
+# 欄位名稱依 TDX 公車 API 規格檔（2026-12-26 查閱）
+LIVE_COLUMNS = (
+    "PlateNumb,StopUID,StopName,RouteUID,RouteName,SubRouteUID,Direction,"
+    "EstimateTime,ScheduledTime,StopCountDown,StopSequence,StopStatus,"
+    "NextBusTime,IsLastBus,Estimates,DataTime,SrcTransTime,UpdateTime"
+)
+
+# 比預定的 60 秒快取稍長，用來觀察資料多久更新一次
+SECONDS_BETWEEN_PROBES = 65
+
+STATUS_NAMES = {
+    0: "正常",
+    1: "尚未發車",
+    2: "交管不停靠",
+    3: "末班車已過",
+    4: "今日未營運",
+}
+
+
+def run_timetable_query(sql):
+    """查詢整理好的班表。"""
+    path = PROJECT_DIR / "data" / "timetable" / "stop_times.parquet"
+    connection = duckdb.connect()
+    connection.execute(
+        "CREATE TABLE stop_times AS SELECT * FROM read_parquet(?)", [str(path)]
+    )
+    return connection.execute(sql).fetchall()
+
+
+def get_route_ids():
+    """從班表取出路線名稱，再到站序檔查出路線代碼。"""
+    names = {
+        row[0]
+        for row in run_timetable_query("SELECT DISTINCT route_name FROM stop_times")
+    }
+    path = RAW_DIR / "intercity_stops.json"
+    if not path.exists():
+        raise DownloadError("找不到 data/raw/intercity_stops.json")
+    rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
+    routes = {
+        row["RouteUID"]: row["RouteName"]["Zh_tw"]
+        for row in rows
+        if row["RouteName"]["Zh_tw"] in names
+    }
+    missing = names - set(routes.values())
+    if missing:
+        raise DownloadError(f"查不到路線代碼：{sorted(missing)}")
+    return sorted(routes)
+
+
+def build_filter(route_ids):
+    """組成只取回指定路線的篩選條件。"""
+    return " or ".join(f"RouteUID eq '{route_id}'" for route_id in route_ids)
+
+
+def save_response(rows, size, row_filter, requested_at):
+    """存下原始回應。0 筆也是實測結果，所以一樣存檔。"""
+    content = {
+        "source": "TDX " + LIVE_PATH,
+        "filter": row_filter,
+        "requested_at": requested_at.isoformat(timespec="seconds"),
+        "transfer_bytes": size,
+        "rows": rows,
+    }
+    file_name = f"live_n1_{requested_at:%Y%m%d_%H%M%S}.json"
+    target = RAW_DIR / file_name
+    target.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+    return target
+
+
+def print_columns(rows):
+    """列出每個欄位有值的筆數與一個範例。"""
+    print("欄位（有值筆數／範例）：")
+    for name in LIVE_COLUMNS.split(","):
+        values = [row[name] for row in rows if row.get(name) is not None]
+        example = json.dumps(values[0], ensure_ascii=False) if values else "無"
+        print(f"  {name}：{len(values)}／{example[:120]}")
+
+
+def print_routes(rows, route_ids):
+    """列出每條路線的筆數與車輛狀態，沒有資料的路線也要列出。"""
+    print("各路線：")
+    for route_id in route_ids:
+        route_rows = [row for row in rows if row.get("RouteUID") == route_id]
+        counts = Counter(row.get("StopStatus") for row in route_rows)
+        parts = [
+            f"{STATUS_NAMES.get(status, status)} {count}"
+            for status, count in counts.items()
+        ]
+        print(f"  {route_id}：{len(route_rows)} 筆　{'、'.join(parts) or '無資料'}")
+
+
+def print_stop_match(rows):
+    """檢查三鄉站牌有多少出現在即時資料中。"""
+    stops = run_timetable_query(
+        "SELECT DISTINCT town, stop_uid FROM stop_times WHERE town IS NOT NULL"
+    )
+    live_stops = {row.get("StopUID") for row in rows}
+    total = Counter(town for town, _ in stops)
+    found = Counter(town for town, stop_uid in stops if stop_uid in live_stops)
+    print("三鄉站牌出現在即時資料中的數量：")
+    for town in sorted(total):
+        print(f"  {town}：{found[town]}／{total[town]}")
+
+
+def print_summary(path):
+    """整理一個已存的檔案。"""
+    content = json.loads(path.read_text(encoding="utf-8"))
+    rows = content["rows"]
+    print(f"\n===== {path.name} =====")
+    print(f"呼叫時間：{content['requested_at']}")
+    print(f"筆數：{len(rows)}，傳輸 {content['transfer_bytes'] / 1024:.1f} KB")
+    if len(rows) >= MAX_ROWS:
+        print(f"注意：筆數達到上限 {MAX_ROWS}，資料可能不完整")
+    if len(rows) == 0:
+        print("沒有資料。這不代表沒有車，要再確認時段與篩選條件")
+        return
+    times = [row["UpdateTime"] for row in rows if row.get("UpdateTime")]
+    if times:
+        print(f"UpdateTime：{min(times)} 至 {max(times)}")
+    print_routes(rows, get_route_ids())
+    print_stop_match(rows)
+    print_columns(rows)
+
+
+def index_rows(path):
+    """用車牌、子路線、方向、站牌與站序辨識同一筆資料。"""
+    rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
+    names = ("PlateNumb", "SubRouteUID", "Direction", "StopUID", "StopSequence")
+    return {tuple(row.get(name) for name in names): row for row in rows}
+
+
+def print_changes(first_path, second_path):
+    """比較兩次回應，看資料是否已經更新。"""
+    first = index_rows(first_path)
+    second = index_rows(second_path)
+    both = first.keys() & second.keys()
+    print("\n===== 兩次比較 =====")
+    print(f"兩次都有：{len(both)}，只在第 1 次：{len(first.keys() - both)}，"
+          f"只在第 2 次：{len(second.keys() - both)}")
+    for name in ("EstimateTime", "StopStatus", "DataTime", "UpdateTime"):
+        changed = [key for key in both if first[key].get(name) != second[key].get(name)]
+        print(f"  {name} 有變動：{len(changed)}")
+
+
+def show_files(paths):
+    """整理已存的檔案；剛好兩個檔案時也比較差異。"""
+    for path in paths:
+        print_summary(path)
+    if len(paths) == 2:
+        print_changes(paths[0], paths[1])
+
+
+def probe(count):
+    """依序呼叫 TDX，每次都先存檔，全部完成後才整理。"""
+    row_filter = build_filter(get_route_ids())
+    load_env_file()
+    token = get_token()
+    paths = []
+    for index in range(count):
+        if index > 0:
+            print(f"等待 {SECONDS_BETWEEN_PROBES} 秒…", flush=True)
+            time.sleep(SECONDS_BETWEEN_PROBES)
+        print(f"第 {index + 1} 次：{LIVE_PATH}", flush=True)
+        requested_at = datetime.now(TAIWAN_TIME)
+        rows, size = call_tdx(token, LIVE_PATH, LIVE_COLUMNS, row_filter)
+        if not isinstance(rows, list):
+            raise DownloadError(f"回傳格式不是清單：{str(rows)[:300]}")
+        path = save_response(rows, size, row_filter, requested_at)
+        print(f"  已存成 {path.name}")
+        paths.append(path)
+    show_files(paths)
+
+
+def show_plan():
+    """顯示用法與要查詢的路線，不連網。"""
+    print(__doc__)
+    route_ids = get_route_ids()
+    print(f"要查詢的路線共 {len(route_ids)} 條：{'、'.join(route_ids)}")
+
+
+def main():
+    arguments = sys.argv[1:]
+    try:
+        if arguments in (["run", "1"], ["run", "2"]):
+            probe(int(arguments[1]))
+        elif len(arguments) >= 2 and arguments[0] == "show":
+            show_files([Path(item) for item in arguments[1:]])
+        else:
+            show_plan()
+    except DownloadError as error:
+        print(f"實測失敗，已停止。已存的檔案會保留。\n原因：{error}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
