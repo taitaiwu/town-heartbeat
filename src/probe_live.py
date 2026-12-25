@@ -44,6 +44,9 @@ LIVE_COLUMNS = (
 # 比預定的 60 秒快取稍長，用來觀察資料多久更新一次
 SECONDS_BETWEEN_PROBES = 65
 
+# 班表已擴展到全縣，實測仍只查停靠這三鄉的 12 條路線
+TOWN_CONDITION = "town IN ('大城鄉', '芳苑鄉', '竹塘鄉')"
+
 STATUS_NAMES = {
     0: "正常",
     1: "尚未發車",
@@ -67,7 +70,9 @@ def get_route_ids():
     """從班表取出路線名稱，再到站序檔查出路線代碼。"""
     names = {
         row[0]
-        for row in run_timetable_query("SELECT DISTINCT route_name FROM stop_times")
+        for row in run_timetable_query(
+            f"SELECT DISTINCT route_name FROM stop_times WHERE {TOWN_CONDITION}"
+        )
     }
     path = RAW_DIR / "intercity_stops.json"
     if not path.exists():
@@ -129,7 +134,7 @@ def print_routes(rows, route_ids):
 def print_stop_match(rows):
     """檢查三鄉站牌有多少出現在即時資料中。"""
     stops = run_timetable_query(
-        "SELECT DISTINCT town, stop_uid FROM stop_times WHERE town IS NOT NULL"
+        f"SELECT DISTINCT town, stop_uid FROM stop_times WHERE {TOWN_CONDITION}"
     )
     live_stops = {row.get("StopUID") for row in rows}
     total = Counter(town for town, _ in stops)
