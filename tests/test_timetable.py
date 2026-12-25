@@ -40,6 +40,9 @@ TRIPS = [
     ("跨午夜", SATURDAY_ONLY, [("夜站", 1430, ON_ONLY), ("中繼", 1450, BOTH), ("夜家", 1470, OFF_ONLY)]),
     # 上下車限制：下客站不能上車，上客站不能下車
     ("限制", EVERY_DAY, [("甲", 700, ON_ONLY), ("下客站", 710, OFF_ONLY), ("上客站", 720, ON_ONLY), ("乙", 730, OFF_ONLY)]),
+    # 另一條路線比「平日早班」晚經過中途站，而且是從中途站發車，所以是表訂
+    ("中途發車", WEEKDAY_ONLY, [("中途", 900, ON_ONLY), ("丙", 930, OFF_ONLY)]),
+    ("經過中途", WEEKDAY_ONLY, [("丁", 940, ON_ONLY), ("中途", 960, BOTH), ("丙", 990, OFF_ONLY)]),
 ]
 
 
@@ -194,8 +197,33 @@ class RuleTest(unittest.TestCase):
         self.assertEqual((bus["departure_type"], bus["arrival_type"]), ("表訂", "推估"))
 
 
+    def test_last_scheduled_bus(self):
+        """末班車是推估時，另外找得到較早的表訂車；全是推估時為 None。"""
+        now = taiwan_time(MONDAY, 12, 0)
+        result = timetable.find_buses("中途", "丙", now)
+        self.assertEqual(result["last_bus"]["trip_id"], "經過中途")
+        self.assertEqual(result["last_scheduled_bus"]["trip_id"], "中途發車")
+        only_estimated = timetable.find_buses("中途", "家", now)
+        self.assertIsNone(only_estimated["last_scheduled_bus"])
+
+    def test_expired(self):
+        data_date = date(2026, 12, 25)
+        self.assertFalse(timetable.is_expired(data_date, date(2027, 1, 24)))
+        self.assertTrue(timetable.is_expired(data_date, date(2027, 1, 25)))
+
+
 class RealDataTest(unittest.TestCase):
     """確認 data/timetable/ 的真實班表可以查詢。"""
+
+    def test_last_scheduled_bus_example(self):
+        """二林轉運站往西港：末班車是推估的 6737，最後一班表訂車是 6712A。"""
+        now = taiwan_time(date(2026, 12, 28), 12, 0)
+        result = timetable.find_buses("二林轉運站", "西港", now)
+        last, scheduled = result["last_bus"], result["last_scheduled_bus"]
+        self.assertEqual((last["sub_route_name"], last["departure_type"]), ("6737", "推估"))
+        self.assertEqual(last["departure"], taiwan_time(date(2026, 12, 28), 18, 26))
+        self.assertEqual(scheduled["sub_route_name"], "6712A")
+        self.assertEqual(scheduled["departure"], taiwan_time(date(2026, 12, 28), 17, 50))
 
     def test_every_town_and_stop_has_origin(self):
         for town in ("大城鄉", "芳苑鄉", "竹塘鄉"):

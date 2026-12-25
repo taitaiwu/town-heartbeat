@@ -6,6 +6,7 @@
 主要給頁面使用的函式：
     get_taiwan_now()                 現在的臺灣時間
     get_data_date()                  班表資料日期
+    is_expired(data_date, today)     班表是否過期
     list_home_stops(town)            某鄉可以下車的站牌
     list_origin_stops(home)          有車直達家鄉站的出發站
     find_buses(origin, home, now)    下一班車、末班車與狀態
@@ -30,6 +31,9 @@ STATUS_NO_DATA = "查無資料"
 
 # 找下一個營運日時，最多往後看幾天
 MAX_DAYS_AHEAD = 14
+
+# 班表資料日期超過幾天就算過期
+MAX_DATA_AGE_DAYS = 30
 
 
 def create_connection(data_dir):
@@ -69,6 +73,11 @@ def get_data_date():
     """取得班表資料日期。"""
     rows = run_query("SELECT max(data_date) AS data_date FROM stop_times", [])
     return rows[0]["data_date"]
+
+
+def is_expired(data_date, today):
+    """班表是否過期。剛好 30 天仍有效，第 31 天起算過期。"""
+    return (today - data_date).days > MAX_DATA_AGE_DAYS
 
 
 def list_home_stops(town):
@@ -173,6 +182,12 @@ def keep_remaining(departures, now):
     return [bus for bus in departures if bus["departure"] >= now]
 
 
+def find_last_scheduled_bus(departures):
+    """找出最後一班在出發站有「表訂」時刻的車，沒有時回傳 None。"""
+    scheduled = [bus for bus in departures if bus["departure_type"] == "表訂"]
+    return scheduled[-1] if scheduled else None
+
+
 def find_next_first_bus(origin, home, service_date):
     """找出之後第一個有車的營運日的首班車，找不到時回傳 None。"""
     for days in range(1, MAX_DAYS_AHEAD + 1):
@@ -190,6 +205,7 @@ def find_buses(origin, home, now):
         service_date    計算所用的營運日
         next_bus        下一班車；沒有時為 None
         last_bus        該營運日的末班車，可能已經開走；沒有時為 None
+        last_scheduled_bus  該營運日最後一班在出發站有表訂時刻的車；沒有時為 None
         next_first_bus  今天沒有車可搭時，下一個營運日的首班車
         has_suspension  該營運日是否有班次停駛（多半是國定假日）
     """
@@ -211,6 +227,7 @@ def find_buses(origin, home, now):
         "service_date": service_date,
         "next_bus": None,
         "last_bus": departures[-1] if departures else None,
+        "last_scheduled_bus": find_last_scheduled_bus(departures),
         "next_first_bus": None,
         "has_suspension": has_suspension(service_date),
     }
