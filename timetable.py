@@ -9,7 +9,7 @@
     is_expired(data_date, today)     班表是否過期
     list_home_stops(town)            某個鄉鎮市可以下車的站牌
     list_origin_stops(home)          有車直達家鄉站的出發站
-    find_buses(origin, home, now)    下一班車、末班車與狀態
+    find_buses(origin, home, now)    下一班車、末班車、狀態與缺少時刻的班次
     list_service_areas(day_type)     各鄉全天與入夜後的服務範圍
     list_map_stops()                 地圖上的站牌
 """
@@ -26,11 +26,15 @@ SPATIAL_DIR = Path(__file__).resolve().parent / "data" / "spatial"
 # 用固定時差，就不必依賴伺服器有沒有安裝時區資料。
 TAIWAN_TIME = timezone(timedelta(hours=8), "Asia/Taipei")
 
-# find_buses() 會回傳的四種狀態
+# find_buses() 會回傳的五種狀態
 STATUS_RUNNING = "還有車"
 STATUS_ENDED = "今晚已無車"
 STATUS_NO_SERVICE = "當日無班次"
+STATUS_NO_TIME = "缺少時刻"
 STATUS_NO_DATA = "查無資料"
+
+# 班表中星期一到星期日的欄位名稱
+WEEKDAY_COLUMNS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 # 找下一個營運日時，最多往後看幾天
 MAX_DAYS_AHEAD = 14
@@ -53,6 +57,10 @@ def create_connection(data_dir, spatial_dir=SPATIAL_DIR):
     connection.execute(
         "CREATE TABLE suspended_dates AS SELECT * FROM read_parquet(?)",
         [str(data_dir / "suspended_dates.parquet")],
+    )
+    connection.execute(
+        "CREATE TABLE missing_stops AS SELECT * FROM read_parquet(?)",
+        [str(data_dir / "missing_stops.parquet")],
     )
     connection.execute(
         "CREATE TABLE service_area AS SELECT * FROM read_parquet(?)",
@@ -115,21 +123,25 @@ def list_map_stops():
 
 
 def list_home_stops(town):
-    """列出某個鄉鎮市可以下車的站牌名稱。"""
+    """列出某個鄉鎮市可以下車的站牌名稱，包含有車停靠但缺少時刻的站。"""
     rows = run_query(
         """
-        SELECT DISTINCT stop_name
+        SELECT stop_name
         FROM stop_times
         WHERE town = ? AND boarding <> '只可上車'
+        UNION
+        SELECT stop_name
+        FROM missing_stops
+        WHERE town = ? AND boarding <> '只可上車' AND NOT has_time
         ORDER BY stop_name
         """,
-        [town],
+        [town, town],
     )
     return [row["stop_name"] for row in rows]
 
 
-def list_origin_stops(home):
-    """列出有車直達家鄉站的出發站，只算停在家鄉站之前、而且可以上車的站。"""
+def list_timed_origins(home):
+    """列出有時刻可查的出發站，只算停在家鄉站之前、而且可以上車的站。"""
     rows = run_query(
         """
         SELECT DISTINCT origin.stop_name
@@ -146,6 +158,73 @@ def list_origin_stops(home):
         [home],
     )
     return [row["stop_name"] for row in rows]
+
+
+def list_missing_origins(home):
+    """列出有直達車、但出發站或家鄉站缺少時刻的出發站。"""
+    rows = run_query(
+        """
+        SELECT DISTINCT origin.stop_name
+        FROM missing_stops AS origin
+        JOIN missing_stops AS home
+          ON origin.trip_id = home.trip_id
+         AND origin.stop_sequence < home.stop_sequence
+        WHERE home.stop_name = ?
+          AND origin.stop_name <> home.stop_name
+          AND origin.boarding <> '只可下車'
+          AND home.boarding <> '只可上車'
+          AND NOT home.has_time
+        """,
+        [home],
+    )
+    return [row["stop_name"] for row in rows]
+
+
+def list_origin_stops(home):
+    """列出有車直達家鄉站的出發站，包含缺少時刻的班次。"""
+    return sorted(set(list_timed_origins(home)) | set(list_missing_origins(home)))
+
+
+def list_missing_trips(origin, home, service_date):
+    """列出兩站之間有直達車、但缺少時刻的班次。
+
+    中斷之後的站都沒有時刻，所以只要檢查家鄉站。
+    runs_today 表示這班車在該營運日行駛，而且沒有停駛。
+    """
+    rows = run_query(
+        """
+        SELECT DISTINCT origin.trip_id,
+               origin.route_name,
+               origin.sub_route_name,
+               origin.operator,
+               origin.source,
+               origin.start_stop,
+               origin.start_time,
+               origin.mon, origin.tue, origin.wed, origin.thu,
+               origin.fri, origin.sat, origin.sun,
+               suspended.trip_id IS NOT NULL AS is_suspended
+        FROM missing_stops AS origin
+        JOIN missing_stops AS home
+          ON origin.trip_id = home.trip_id
+         AND origin.stop_sequence < home.stop_sequence
+        LEFT JOIN suspended_dates AS suspended
+          ON origin.trip_id = suspended.trip_id
+         AND suspended.date = ?
+        WHERE origin.stop_name = ?
+          AND home.stop_name = ?
+          AND origin.boarding <> '只可下車'
+          AND home.boarding <> '只可上車'
+          AND NOT home.has_time
+        ORDER BY origin.sub_route_name, origin.start_time, origin.trip_id
+        """,
+        [service_date, origin, home],
+    )
+    for row in rows:
+        # 依星期一到星期日的順序排成清單
+        row["days"] = [row.pop(name) for name in WEEKDAY_COLUMNS]
+        is_suspended = row.pop("is_suspended")
+        row["runs_today"] = row["days"][service_date.weekday()] and not is_suspended
+    return rows
 
 
 def has_suspension(service_date):
@@ -245,13 +324,14 @@ def find_buses(origin, home, now):
     """找出下一班車與末班車。now 必須是帶有時區的時間。
 
     回傳的 dict：
-        status          四種狀態之一
+        status          五種狀態之一
         service_date    計算所用的營運日
         next_bus        下一班車；沒有時為 None
         last_bus        該營運日的末班車，可能已經開走；沒有時為 None
         last_scheduled_bus  該營運日最後一班在出發站有表訂時刻的車；沒有時為 None
         next_first_bus  今天沒有車可搭時，下一個營運日的首班車
         has_suspension  該營運日是否有多條路線停駛（多半是國定假日）
+        missing_trips   兩站之間有直達車、但班表缺少時刻的班次；有的話末班車不能確定
     """
     if now.tzinfo is None:
         raise ValueError("now 必須帶有時區，請使用 get_taiwan_now()")
@@ -274,6 +354,7 @@ def find_buses(origin, home, now):
         "last_scheduled_bus": find_last_scheduled_bus(departures),
         "next_first_bus": None,
         "has_suspension": has_suspension(service_date),
+        "missing_trips": list_missing_trips(origin, home, service_date),
     }
     if remaining:
         result["next_bus"] = remaining[0]
@@ -281,8 +362,11 @@ def find_buses(origin, home, now):
 
     if departures:
         result["status"] = STATUS_ENDED
-    elif origin in list_origin_stops(home):
+    elif origin in list_timed_origins(home):
         result["status"] = STATUS_NO_SERVICE
+    elif result["missing_trips"]:
+        result["status"] = STATUS_NO_TIME
+        return result
     else:
         result["status"] = STATUS_NO_DATA
         return result

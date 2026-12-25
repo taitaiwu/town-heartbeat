@@ -47,6 +47,11 @@ TRIPS = [
     ("經過中途", WEEKDAY_ONLY, [("丁", 940, ON_ONLY), ("中途", 960, BOTH), ("丙", 990, OFF_ONLY)]),
 ]
 
+# 缺少時刻的班次：代碼、行駛日、起站時刻、[(站名, 上下車限制, 有沒有時刻), …]
+MISSING_TRIPS = [
+    ("缺時刻", WEEKDAY_ONLY, "20:00", [("車站", ON_ONLY, True), ("新站", BOTH, False), ("家", OFF_ONLY, False)]),
+]
+
 
 def write_test_data(folder):
     """把測試班次寫成與正式資料相同欄位的 Parquet。"""
@@ -78,7 +83,25 @@ def write_test_data(folder):
             "INSERT INTO suspended_dates VALUES (?, ?, ?)",
             ["平日末班", SUSPENDED_MONDAY, "國定假日停駛"],
         )
-        for name in ("stop_times", "suspended_dates"):
+        connection.execute(
+            """
+            CREATE TABLE missing_stops (
+                trip_id VARCHAR, route_name VARCHAR, sub_route_name VARCHAR,
+                operator VARCHAR, start_stop VARCHAR, start_time VARCHAR,
+                stop_sequence INTEGER, stop_name VARCHAR, town VARCHAR,
+                boarding VARCHAR, has_time BOOLEAN,
+                mon BOOLEAN, tue BOOLEAN, wed BOOLEAN, thu BOOLEAN,
+                fri BOOLEAN, sat BOOLEAN, sun BOOLEAN, source VARCHAR
+            )
+            """
+        )
+        for trip_id, days, start_time, stops in MISSING_TRIPS:
+            for index, (name, boarding, has_time) in enumerate(stops):
+                row = [trip_id, "測試", "測試", "測試客運", stops[0][0], start_time, index + 1, name]
+                row += [None if has_time else "大城鄉", boarding, has_time, *days, "測試來源"]
+                marks = ", ".join(["?"] * len(row))
+                connection.execute(f"INSERT INTO missing_stops VALUES ({marks})", row)
+        for name in ("stop_times", "suspended_dates", "missing_stops"):
             connection.table(name).write_parquet(str(folder / f"{name}.parquet"))
 
 
@@ -186,8 +209,33 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(timetable.get_departures("甲", "上客站", MONDAY), [])
 
     def test_stop_lists(self):
-        self.assertEqual(timetable.list_home_stops("大城鄉"), ["家"])
-        self.assertEqual(sorted(timetable.list_origin_stops("家")), ["中途", "車站"])
+        self.assertEqual(timetable.list_home_stops("大城鄉"), ["家", "新站"])
+        self.assertEqual(timetable.list_timed_origins("家"), ["中途", "車站"])
+        # 新站只出現在缺少時刻的班次，也要能選到
+        self.assertEqual(timetable.list_origin_stops("家"), ["中途", "新站", "車站"])
+
+    def test_missing_trip_keeps_known_buses(self):
+        """有缺少時刻的班次時，查得到的班次照常計算，並列出缺漏。"""
+        result = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 12, 0))
+        self.assertEqual(result["last_bus"]["trip_id"], "平日末班")
+        self.assertEqual([trip["trip_id"] for trip in result["missing_trips"]], ["缺時刻"])
+        self.assertTrue(result["missing_trips"][0]["runs_today"])
+        weekend = timetable.find_buses("車站", "家", taiwan_time(SATURDAY, 9, 0))
+        self.assertFalse(weekend["missing_trips"][0]["runs_today"])
+
+    def test_only_missing_trips(self):
+        """只有缺少時刻的班次時，不能寫成查無資料或當日無班次。"""
+        for origin, home in [("車站", "新站"), ("新站", "家")]:
+            with self.subTest(origin=origin, home=home):
+                result = timetable.find_buses(origin, home, taiwan_time(MONDAY, 12, 0))
+                self.assertEqual(result["status"], timetable.STATUS_NO_TIME)
+                self.assertIsNone(result["last_bus"])
+
+    def test_missing_trip_does_not_affect_other_stops(self):
+        for origin, home in [("中途", "家"), ("家", "車站")]:
+            with self.subTest(origin=origin, home=home):
+                result = timetable.find_buses(origin, home, taiwan_time(MONDAY, 12, 0))
+                self.assertEqual(result["missing_trips"], [])
 
     def test_loop_route_keeps_first_arrival(self):
         """環狀路線經過家鄉站兩次時，只列先到的那一次。"""
@@ -250,6 +298,21 @@ class RealDataTest(unittest.TestCase):
             for stop in stops:
                 with self.subTest(town=town, stop=stop):
                     self.assertTrue(timetable.list_origin_stops(stop))
+
+    def test_known_missing_routes(self):
+        """臺中往鹿港、鹿港往線西的車缺少時刻，但都要選得到。"""
+        now = taiwan_time(date(2026, 12, 28), 12, 0)
+        for origin, home, route, count in [
+            ("臺中車站(復興路)", "鹿港站", "6290", 35),
+            ("鹿港乘車處", "頂見口", "6902", 6),
+        ]:
+            with self.subTest(origin=origin, home=home):
+                self.assertIn(origin, timetable.list_origin_stops(home))
+                trips = timetable.find_buses(origin, home, now)["missing_trips"]
+                names = [trip["sub_route_name"] for trip in trips]
+                self.assertEqual(names.count(route), count)
+        self.assertIn("鹿港站", timetable.list_home_stops("鹿港鎮"))
+        self.assertIn("潭墘村", timetable.list_home_stops("大城鄉"))
 
     def test_one_suspended_route_is_not_a_holiday(self):
         """12/31 只有 1 條路線停駛，不能讓所有人看到假日提醒；元旦則要提醒。"""

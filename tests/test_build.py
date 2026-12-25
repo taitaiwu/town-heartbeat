@@ -30,12 +30,27 @@ class TripIdTest(unittest.TestCase):
         self.assertEqual(trip_ids, ["A-0-1", "A-1-1", "A-0-1-part2"])
 
 
+class MissingStopsTest(unittest.TestCase):
+    def list_names(self, timed_uids):
+        """站序是 A、B、C，列出各種時刻情形會留下的站牌。"""
+        stops = [{"StopUID": uid, "StopSequence": i + 1} for i, uid in enumerate("ABC")]
+        trip = {"StopTimes": [{"StopUID": uid} for uid in timed_uids]}
+        return [(stop["StopUID"], has_time) for stop, has_time in build.list_shown_stops(stops, trip)]
+
+    def test_stops_after_last_time_are_missing(self):
+        self.assertEqual(self.list_names("A"), [("A", True), ("B", False), ("C", False)])
+
+    def test_skipped_stop_is_not_missing(self):
+        """中間沒有時刻的站是不停靠，不算缺漏。"""
+        self.assertEqual(self.list_names("AC"), [("A", True), ("C", True)])
+
+
 class RealDataTest(unittest.TestCase):
     @unittest.skipUnless(HAS_COUNTY_FILES, "本機沒有全縣的原始檔")
     def test_county_covers_every_town_without_duplicates(self):
         towns = build.list_county_towns()
         self.assertEqual(len(towns), 26)
-        stop_times, _ = build.build_tables(build.list_county_files(), towns)
+        stop_times, _, missing = build.build_tables(build.list_county_files(), towns)
         # 有缺漏或重複時會丟出 BuildError
         build.check_tables(stop_times, towns)
         self.assertEqual(
@@ -50,6 +65,12 @@ class RealDataTest(unittest.TestCase):
             lambda values: values.max() - values.min()
         )
         self.assertLess(spread.max().max(), 0.03)
+
+        # B-03：35 班 6290 都沒有鹿港站的時刻
+        trips = missing[missing["sub_route_name"] == "6290"]
+        self.assertEqual(trips["trip_id"].nunique(), 35)
+        lukang = trips[trips["stop_name"] == "鹿港站"]
+        self.assertFalse(lukang["has_time"].any())
 
 
 if __name__ == "__main__":

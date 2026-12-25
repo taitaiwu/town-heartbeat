@@ -102,8 +102,50 @@ class BusResultTest(unittest.TestCase):
         self.assertIn("國定假日", eve)
 
 
+    def test_only_missing_times(self):
+        """完全查不到時刻時，要說明有車並列出路線與業者電話。"""
+        text, countdown = self.show("鹿港乘車處", "頂見口", taiwan_time(MONDAY, 12, 0))
+        for expected in ("有直達車，但班表缺少時刻", "6902", "17:05 從鹿港乘車處發車", "撥打彰化客運"):
+            self.assertIn(expected, text)
+        self.assertNotIn("查無資料", text)
+        self.assertNotIn("當日無班次", text)
+        self.assertIsNone(countdown.last_ms)
+
+    def test_unaffected_query_has_no_notice(self):
+        text, _ = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 12, 0))
+        self.assertNotIn("缺少", text)
+
+    def test_partly_missing_times(self):
+        """查得到部分班次時，不能把最後一班寫成末班車，也不倒數。"""
+        origin, home = "車路口", "長順街口"
+        text, countdown = self.show(origin, home, taiwan_time(MONDAY, 5, 0))
+        self.assertIn("實際末班車可能更晚", text)
+        self.assertIn("目前查得到的最晚一班", text)
+        self.assertIsNone(countdown.last_ms)
+        ended, _ = self.show(origin, home, taiwan_time(MONDAY, 23, 59))
+        self.assertIn("查得到的班次都已開走", ended)
+        self.assertNotIn("今晚已無車", ended)
+
+
 class HelperTest(unittest.TestCase):
     """檢查電話、連結與選單。"""
+
+    def test_format_days(self):
+        weekdays = [True] * 5 + [False] * 2
+        self.assertEqual(app.format_days([True] * 7), "每天")
+        self.assertEqual(app.format_days(weekdays), "週一至週五")
+        self.assertEqual(app.format_days([not runs for runs in weekdays]), "週六、週日")
+        self.assertEqual(app.format_days([False] * 4 + [True] * 3), "週五、週六、週日")
+
+    def test_unknown_start_time_is_hidden(self):
+        """6919 的起站時刻是佔位值，只列路線。"""
+        rows = timetable.run_query(
+            "SELECT DISTINCT start_time FROM missing_stops WHERE route_name = ?", ["6919"]
+        )
+        self.assertEqual(rows, [{"start_time": None}])
+        trip = {"sub_route_name": "6919", "operator": "彰化客運", "start_stop": "彰化",
+                "days": [True] * 7, "start_time": None}
+        self.assertEqual(app.list_missing_lines([trip]), ["6919（彰化客運，每天行駛）"])
 
     def test_live_url(self):
         main = app.get_live_url({"route_name": "6712", "sub_route_name": "6712", "source": "公路客運"})
@@ -118,7 +160,9 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(url, app.CITY_LIVE_URL)
 
     def test_every_operator_has_phone(self):
-        rows = timetable.run_query("SELECT DISTINCT operator FROM stop_times", [])
+        rows = timetable.run_query(
+            "SELECT operator FROM stop_times UNION SELECT operator FROM missing_stops", []
+        )
         for row in rows:
             self.assertIn(row["operator"], app.PHONES)
 

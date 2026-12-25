@@ -59,6 +59,7 @@ LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&
 LIMITS = """
 - **依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。
 - **推估時刻可能不準。** 業者通常只公告起站的發車時刻，中途各站是推估值，請提早到站等車。
+- **部分班次缺少時刻。** TDX 有些班次只給前幾站的時刻，查到相關路線時會顯示提醒。
 - **國定假日班次可能不同。** 停駛資料只到 2027 年 1 月 3 日，之後的假日不會出現提醒。
 - **尚未納入幸福巴士。** 查不到車，不代表當地沒有其他交通服務。
 - **同名站可能在不同地方。** 站名後面有括號時，請確認括號裡的地名。
@@ -147,6 +148,52 @@ def needs_holiday_warning(result):
     return first_bus is not None and timetable.has_suspension(first_bus["departure"].date())
 
 
+def format_days(days):
+    """把星期一到星期日是否行駛的清單寫成文字。"""
+    if all(days):
+        return "每天"
+    if days == [True] * 5 + [False] * 2:
+        return "週一至週五"
+    if days == [False] * 5 + [True] * 2:
+        return "週六、週日"
+    names = [f"週{WEEKDAYS[index]}" for index, runs in enumerate(days) if runs]
+    return "、".join(names)
+
+
+def list_missing_lines(trips):
+    """把缺少時刻的班次寫成一行一行的文字，同一路線、同一起站與行駛日只列最晚一班。"""
+    groups = {}
+    for trip in trips:
+        key = (trip["sub_route_name"], trip["operator"], trip["start_stop"], tuple(trip["days"]))
+        groups.setdefault(key, []).append(trip["start_time"])
+    lines = []
+    for (route, operator, start_stop, days), times in groups.items():
+        line = f"{route}（{operator}，{format_days(list(days))}行駛）"
+        known_times = [time for time in times if time]
+        if known_times:
+            line += f"：最晚一班 {max(known_times)} 從{start_stop}發車"
+        lines.append(line)
+    return lines
+
+
+@solara.component
+def MissingNotice(trips, has_result):
+    """提醒兩站之間有些直達車缺少時刻。has_result 表示另外有查得到時刻的班次。"""
+    if has_result:
+        title = "班表缺少部分班次的時刻。"
+        if any(trip["runs_today"] for trip in trips):
+            title += "實際末班車可能更晚，請向業者確認。"
+        else:
+            title += "這些班次在查詢的這個營運日不行駛。"
+    else:
+        title = "有直達車，但班表缺少時刻，無法計算末班車。請向業者確認。"
+    solara.Warning(title)
+    for line in list_missing_lines(trips):
+        solara.Text(line)
+    if any(trip["start_time"] for trip in trips):
+        solara.Text("時刻是該班車起站的發車時刻，不一定是您出發站的時刻。")
+
+
 @solara.component
 def StopSelect(label, stops, value, on_value):
     """可以打字搜尋的站牌選單。最多有一百多站，只用捲的不好找。"""
@@ -196,14 +243,19 @@ def ContactLinks(buses):
 
 @solara.component
 def BusResult(result, now, expired, on_refresh):
-    """依四種狀態顯示結果。expired 為真時不倒數。"""
+    """依五種狀態顯示結果。expired 為真，或末班車無法確定時，不倒數。"""
     today = now.date()
     status = result["status"]
     next_bus, last_bus = result["next_bus"], result["last_bus"]
     scheduled_bus, first_bus = result["last_scheduled_bus"], result["next_first_bus"]
 
+    missing_trips = result["missing_trips"]
+    # 當天有班次缺少時刻時，查到的最後一班不一定是末班車
+    uncertain = any(trip["runs_today"] for trip in missing_trips)
+    last_title = "目前查得到的最晚一班" if uncertain else "末班車"
+
     # 沒有車可倒數時也要放這個元件，跨到隔天才會自動更新
-    counting = status == timetable.STATUS_RUNNING and not expired
+    counting = status == timetable.STATUS_RUNNING and not expired and not uncertain
     Countdown(
         next_ms=to_milliseconds(next_bus["departure"]) if counting else None,
         next_estimated=counting and next_bus["departure_type"] != "表訂",
@@ -212,8 +264,15 @@ def BusResult(result, now, expired, on_refresh):
         event_refresh=lambda *_: on_refresh(),
     )
 
-    if status == timetable.STATUS_ENDED:
+    if missing_trips:
+        MissingNotice(missing_trips, has_result=status != timetable.STATUS_NO_TIME)
+
+    if status == timetable.STATUS_ENDED and uncertain:
+        solara.Info("查得到的班次都已開走。")
+    elif status == timetable.STATUS_ENDED:
         solara.Info("今晚已無車。末班車依班表已經開走。")
+    elif status == timetable.STATUS_NO_SERVICE and uncertain:
+        solara.Info("查得到時刻的班次今天都不行駛。")
     elif status == timetable.STATUS_NO_SERVICE:
         solara.Info("當日無班次。這兩站之間今天沒有直達車。")
     elif status == timetable.STATUS_NO_DATA:
@@ -225,13 +284,13 @@ def BusResult(result, now, expired, on_refresh):
     if next_bus and next_bus["trip_id"] != last_bus["trip_id"]:
         BusCard("下一班車", next_bus, today)
     if last_bus:
-        BusCard("末班車", last_bus, today)
+        BusCard(last_title, last_bus, today)
     if scheduled_bus and last_bus["departure_type"] != "表訂":
         BusCard("最後一班表訂車（時刻較可靠）", scheduled_bus, today)
     if first_bus:
         BusCard("下一個營運日的首班車", first_bus, today)
 
-    buses = get_shown_buses(result)
+    buses = get_shown_buses(result) + missing_trips
     if buses:
         ContactLinks(buses)
 

@@ -15,6 +15,7 @@
 輸出（data/timetable/）：
     stop_times.parquet        每班車在每一站的時刻，一站一列
     suspended_dates.parquet   個別班次的停駛日期，一天一列
+    missing_stops.parquet     時刻中途中斷的班次與完整站序，頁面用來提醒使用者
 
 只保留停靠彰化縣的班次，但會留下該班車的所有站牌，
 因為出發地可能在縣外（例如高鐵臺中站）。
@@ -238,6 +239,68 @@ def make_stop_rows(
     return rows
 
 
+def list_shown_stops(route_stops, trip):
+    """列出時刻中途中斷的班次會經過的站牌，格式為 [(站牌, 有沒有時刻), …]。
+
+    TDX 有些班次只給前幾站的時刻，後面的站都沒有（見改善計畫 B-03）。
+    最後一個有時刻的站之前，沒有時刻的站視為不停靠，不列入。
+    """
+    timed = {stop["StopUID"] for stop in trip["StopTimes"]}
+    ordered = sorted(route_stops, key=lambda item: item["StopSequence"])
+    positions = [i for i, stop in enumerate(ordered) if stop["StopUID"] in timed]
+    if not positions:
+        return []
+    shown = []
+    for index, stop in enumerate(ordered):
+        has_time = stop["StopUID"] in timed
+        if has_time or index > positions[-1]:
+            shown.append((stop, has_time))
+    return shown
+
+
+def make_missing_rows(schedule, trip, route_stops, stop_info, operators, data_date, source):
+    """班次缺少縣內站牌的時刻時，把完整站序拆成一站一列；沒有缺漏時回傳空的清單。"""
+    shown = list_shown_stops(route_stops, trip)
+    if not any(
+        not has_time and stop_info[stop["StopUID"]]["town"] for stop, has_time in shown
+    ):
+        return []
+
+    first = min(trip["StopTimes"], key=lambda item: item["StopSequence"])
+    start_time = first["DepartureTime"]
+    # 6919 的起站時刻是 00:00，很可能是佔位值，不當成真的發車時刻
+    if start_time == "00:00":
+        start_time = None
+    service_days = {
+        column: trip["ServiceDay"][name] == 1 for name, column in WEEKDAYS.items()
+    }
+    rows = []
+    for index, (stop, has_time) in enumerate(shown):
+        info = stop_info[stop["StopUID"]]
+        rows.append(
+            {
+                "trip_id": make_trip_id(schedule, trip),
+                "route_name": schedule["RouteName"]["Zh_tw"],
+                "sub_route_name": schedule["SubRouteName"]["Zh_tw"],
+                "operator": operators.get((schedule["SubRouteUID"], schedule["Direction"])),
+                "start_stop": first["StopName"]["Zh_tw"],
+                "start_time": start_time,
+                "stop_sequence": index + 1,
+                "stop_uid": stop["StopUID"],
+                "stop_name": stop["StopName"]["Zh_tw"],
+                "town": info["town"],
+                "lat": info["lat"],
+                "lon": info["lon"],
+                "boarding": BOARDING_NAMES.get(stop["StopBoarding"]),
+                "has_time": has_time,
+                **service_days,
+                "source": source,
+                "data_date": data_date,
+            }
+        )
+    return rows
+
+
 def list_dates(special_day):
     """列出一筆特殊營運日包含的所有日期。"""
     dates = [date.fromisoformat(text) for text in special_day.get("Dates") or []]
@@ -268,7 +331,10 @@ def make_suspended_rows(schedule, trip):
 
 
 def build_one_source(stops_name, schedule_name, source, towns):
-    """整理一組站序檔與班表檔，只保留停靠指定鄉鎮的班次。"""
+    """整理一組站序檔與班表檔，只保留停靠指定鄉鎮的班次。
+
+    回傳時刻、停駛日期，以及缺少縣內時刻的班次。
+    """
     stops_file = read_raw(stops_name)
     schedule_file = read_raw(schedule_name)
     data_date = date.fromisoformat(schedule_file["downloaded_at"][:10])
@@ -276,11 +342,22 @@ def build_one_source(stops_name, schedule_name, source, towns):
     stop_info = add_town(get_stop_table(stops_file["rows"]), towns)
     boarding, operators = get_boarding_and_operators(stops_file["rows"])
 
+    route_stops = {
+        (route["SubRouteUID"], route["Direction"]): route["Stops"]
+        for route in stops_file["rows"]
+    }
+
     number_schedules(schedule_file["rows"])
     stop_rows = []
     suspended_rows = []
+    missing_rows = []
     for schedule in schedule_file["rows"]:
+        stops = route_stops.get((schedule["SubRouteUID"], schedule["Direction"]), [])
         for trip in schedule.get("Timetables") or []:
+            # 要在下面的篩選之前檢查，因為有些班次連一個縣內時刻都沒有
+            missing_rows += make_missing_rows(
+                schedule, trip, stops, stop_info, operators, data_date, source
+            )
             # 只有 1 站的班次無法搭乘，可能是 TDX 資料不完整
             if len(trip["StopTimes"]) < 2:
                 continue
@@ -294,7 +371,7 @@ def build_one_source(stops_name, schedule_name, source, towns):
                 schedule, trip, stop_info, boarding, operators, data_date, source
             )
             suspended_rows += make_suspended_rows(schedule, trip)
-    return stop_rows, suspended_rows
+    return stop_rows, suspended_rows, missing_rows
 
 
 def find_places(stops):
@@ -363,20 +440,54 @@ def rename_stops(stop_times):
     return stop_times
 
 
+def rename_missing_stops(missing, stop_times):
+    """讓缺漏清單的站名與班表一致，例如「草湖」要寫成「草湖（伸港鄉）」。
+
+    stop_times 必須是加註地名之前的班表。班表中有同一個站牌時直接用它的站名；
+    沒有時，找附近的同名站；同名站都太遠時，自己加上地名。
+    """
+    columns = ["stop_uid", "stop_name", "lat", "lon"]
+    known = find_places(stop_times[columns].drop_duplicates("stop_uid"))
+    labels = make_stop_labels(stop_times)
+    names = {row.stop_uid: labels.get(row.stop_uid, row.stop_name) for row in known.itertuples()}
+
+    for row in find_places(missing[columns].drop_duplicates("stop_uid")).itertuples():
+        if row.stop_uid in names:
+            continue
+        same_name = known[known["stop_name"] == row.stop_name]
+        if len(same_name) == 0:
+            names[row.stop_uid] = row.stop_name
+            continue
+        distances = same_name.distance(row.geometry)
+        nearest = same_name.loc[distances.idxmin(), "stop_uid"]
+        if distances.min() <= SAME_STOP_METERS:
+            names[row.stop_uid] = names[nearest]
+        else:
+            names[row.stop_uid] = f"{row.stop_name}（{row.place}）"
+    missing["stop_name"] = missing["stop_uid"].map(names)
+    return missing
+
+
 def build_tables(files, towns):
-    """整理出班次時刻表與停駛日期表。"""
+    """整理出班次時刻表、停駛日期表與缺漏清單。"""
     stop_rows = []
     suspended_rows = []
+    missing_rows = []
     for stops_name, schedule_name, source in files:
-        new_stops, new_suspended = build_one_source(
+        new_stops, new_suspended, new_missing = build_one_source(
             stops_name, schedule_name, source, towns
         )
         stop_rows += new_stops
         suspended_rows += new_suspended
+        missing_rows += new_missing
 
-    stop_times = rename_stops(pd.DataFrame(stop_rows))
+    stop_times = pd.DataFrame(stop_rows)
+    if not missing_rows:
+        raise BuildError("沒有找到任何缺漏班次，與已知情形不符，請先確認原始檔")
+    missing = rename_missing_stops(pd.DataFrame(missing_rows), stop_times)
+    stop_times = rename_stops(stop_times)
     suspended = pd.DataFrame(suspended_rows, columns=["trip_id", "date", "reason"])
-    return stop_times, suspended
+    return stop_times, suspended, missing
 
 
 def check_tables(stop_times, towns):
@@ -412,10 +523,11 @@ def save_parquet(table, file_name, sort_columns):
     temporary.replace(OUTPUT_DIR / file_name)
 
 
-def print_summary(stop_times, suspended):
+def print_summary(stop_times, suspended, missing):
     """列出各鄉鎮的路線、站名數與班次數。"""
     print(f"班次 {stop_times['trip_id'].nunique()} 班，時刻 {len(stop_times)} 筆")
     print(f"停駛日期 {len(suspended)} 筆")
+    print(f"缺少縣內時刻的班次 {missing['trip_id'].nunique()} 班")
     print(f"沒有上下車資訊的時刻 {stop_times['boarding'].isna().sum()} 筆")
     for town, rows in stop_times.groupby("town"):
         routes = "、".join(sorted(rows["route_name"].unique()))
@@ -428,14 +540,15 @@ def print_summary(stop_times, suspended):
 def main():
     try:
         towns = list_county_towns()
-        stop_times, suspended = build_tables(list_county_files(), towns)
+        stop_times, suspended, missing = build_tables(list_county_files(), towns)
         check_tables(stop_times, towns)
         save_parquet(stop_times, "stop_times.parquet", ["trip_id", "stop_sequence"])
         save_parquet(suspended, "suspended_dates.parquet", ["trip_id", "date"])
+        save_parquet(missing, "missing_stops.parquet", ["trip_id", "stop_sequence"])
     except BuildError as error:
         print(f"整理失敗，已停止。原因：{error}")
         return 1
-    print_summary(stop_times, suspended)
+    print_summary(stop_times, suspended, missing)
     return 0
 
 
