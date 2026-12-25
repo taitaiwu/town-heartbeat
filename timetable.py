@@ -1,0 +1,230 @@
+"""讀取整理好的班表，計算下一班車與末班車。
+
+這裡只讀 data/timetable/ 的 Parquet，不連網，也不呼叫 TDX。
+所有結果都依班表計算，不是即時動態。
+
+主要給頁面使用的函式：
+    get_taiwan_now()                 現在的臺灣時間
+    get_data_date()                  班表資料日期
+    list_home_stops(town)            某鄉可以下車的站牌
+    list_origin_stops(home)          有車直達家鄉站的出發站
+    find_buses(origin, home, now)    下一班車、末班車與狀態
+"""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import duckdb
+
+DATA_DIR = Path(__file__).resolve().parent / "data" / "timetable"
+
+# Asia/Taipei 沒有日光節約時間，固定比 UTC 快 8 小時。
+# 用固定時差，就不必依賴伺服器有沒有安裝時區資料。
+TAIWAN_TIME = timezone(timedelta(hours=8), "Asia/Taipei")
+
+# find_buses() 會回傳的四種狀態
+STATUS_RUNNING = "還有車"
+STATUS_ENDED = "今晚已無車"
+STATUS_NO_SERVICE = "當日無班次"
+STATUS_NO_DATA = "查無資料"
+
+# 找下一個營運日時，最多往後看幾天
+MAX_DAYS_AHEAD = 14
+
+
+def create_connection(data_dir):
+    """把 Parquet 讀進記憶體，然後關閉 DuckDB 的讀檔與連網功能。"""
+    connection = duckdb.connect()
+    connection.execute(
+        "CREATE TABLE stop_times AS SELECT * FROM read_parquet(?)",
+        [str(data_dir / "stop_times.parquet")],
+    )
+    connection.execute(
+        "CREATE TABLE suspended_dates AS SELECT * FROM read_parquet(?)",
+        [str(data_dir / "suspended_dates.parquet")],
+    )
+    # 建完表就關閉，不要移除這一行；之後的查詢都讀不到檔案
+    connection.execute("SET enable_external_access = false")
+    return connection
+
+
+# 伺服器啟動時建立一次，之後每次查詢用 cursor() 開自己的 cursor
+_con = create_connection(DATA_DIR)
+
+
+def run_query(sql, values):
+    """執行參數化查詢，每一列轉成一個 dict。"""
+    cursor = _con.cursor()
+    cursor.execute(sql, values)
+    columns = [item[0] for item in cursor.description]
+    return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+
+def get_taiwan_now():
+    """取得現在的臺灣時間。Render 的時鐘是 UTC，不能直接用 datetime.now()。"""
+    return datetime.now(TAIWAN_TIME)
+
+
+def get_data_date():
+    """取得班表資料日期。"""
+    rows = run_query("SELECT max(data_date) AS data_date FROM stop_times", [])
+    return rows[0]["data_date"]
+
+
+def list_home_stops(town):
+    """列出某鄉可以下車的站牌名稱。"""
+    rows = run_query(
+        """
+        SELECT DISTINCT stop_name
+        FROM stop_times
+        WHERE town = ? AND boarding <> '只可上車'
+        ORDER BY stop_name
+        """,
+        [town],
+    )
+    return [row["stop_name"] for row in rows]
+
+
+def list_origin_stops(home):
+    """列出有車直達家鄉站的出發站，只算停在家鄉站之前、而且可以上車的站。"""
+    rows = run_query(
+        """
+        SELECT DISTINCT origin.stop_name
+        FROM stop_times AS origin
+        JOIN stop_times AS home
+          ON origin.trip_id = home.trip_id
+         AND origin.stop_sequence < home.stop_sequence
+        WHERE home.stop_name = ?
+          AND origin.stop_name <> home.stop_name
+          AND origin.boarding <> '只可下車'
+          AND home.boarding <> '只可上車'
+        ORDER BY origin.stop_name
+        """,
+        [home],
+    )
+    return [row["stop_name"] for row in rows]
+
+
+def has_suspension(service_date):
+    """這一天是否有任何班次停駛。有的話多半是國定假日，頁面應提醒使用者。"""
+    rows = run_query(
+        "SELECT count(*) AS total FROM suspended_dates WHERE date = ?",
+        [service_date],
+    )
+    return rows[0]["total"] > 0
+
+
+def to_datetime(service_date, minutes):
+    """把營運日與分鐘數換成臺灣時間。分鐘數超過 1440 時會進到隔天。"""
+    midnight = datetime(
+        service_date.year, service_date.month, service_date.day, tzinfo=TAIWAN_TIME
+    )
+    return midnight + timedelta(minutes=minutes)
+
+
+def get_departures(origin, home, service_date):
+    """列出某個營運日從出發站到家鄉站的所有班次，依出發時間排序。
+
+    依星期幾選班次，再扣除當天停駛的班次。
+    """
+    rows = run_query(
+        """
+        SELECT origin.trip_id,
+               origin.route_name,
+               origin.sub_route_name,
+               origin.operator,
+               origin.destination,
+               origin.departure_minutes AS origin_minutes,
+               origin.time_type AS departure_type,
+               home.departure_minutes AS home_minutes,
+               home.time_type AS arrival_type
+        FROM stop_times AS origin
+        JOIN stop_times AS home
+          ON origin.trip_id = home.trip_id
+         AND origin.stop_sequence < home.stop_sequence
+        WHERE origin.stop_name = ?
+          AND home.stop_name = ?
+          AND origin.boarding <> '只可下車'
+          AND home.boarding <> '只可上車'
+          AND CASE ?
+                WHEN 0 THEN origin.mon
+                WHEN 1 THEN origin.tue
+                WHEN 2 THEN origin.wed
+                WHEN 3 THEN origin.thu
+                WHEN 4 THEN origin.fri
+                WHEN 5 THEN origin.sat
+                WHEN 6 THEN origin.sun
+              END
+          AND origin.trip_id NOT IN (
+                SELECT trip_id FROM suspended_dates WHERE date = ?
+              )
+        ORDER BY origin_minutes, home_minutes, origin.trip_id
+        """,
+        [origin, home, service_date.weekday(), service_date],
+    )
+    for row in rows:
+        row["departure"] = to_datetime(service_date, row.pop("origin_minutes"))
+        row["arrival"] = to_datetime(service_date, row.pop("home_minutes"))
+    return rows
+
+
+def keep_remaining(departures, now):
+    """只留下還沒開走的班次。"""
+    return [bus for bus in departures if bus["departure"] >= now]
+
+
+def find_next_first_bus(origin, home, service_date):
+    """找出之後第一個有車的營運日的首班車，找不到時回傳 None。"""
+    for days in range(1, MAX_DAYS_AHEAD + 1):
+        departures = get_departures(origin, home, service_date + timedelta(days=days))
+        if departures:
+            return departures[0]
+    return None
+
+
+def find_buses(origin, home, now):
+    """找出下一班車與末班車。now 必須是帶有時區的時間。
+
+    回傳的 dict：
+        status          四種狀態之一
+        service_date    計算所用的營運日
+        next_bus        下一班車；沒有時為 None
+        last_bus        該營運日的末班車，可能已經開走；沒有時為 None
+        next_first_bus  今天沒有車可搭時，下一個營運日的首班車
+        has_suspension  該營運日是否有班次停駛（多半是國定假日）
+    """
+    if now.tzinfo is None:
+        raise ValueError("now 必須帶有時區，請使用 get_taiwan_now()")
+    now = now.astimezone(TAIWAN_TIME)
+
+    # 過了午夜，前一天的末班車可能還沒開，這時仍算前一個營運日
+    service_date = now.date() - timedelta(days=1)
+    departures = get_departures(origin, home, service_date)
+    remaining = keep_remaining(departures, now)
+    if not remaining:
+        service_date = now.date()
+        departures = get_departures(origin, home, service_date)
+        remaining = keep_remaining(departures, now)
+
+    result = {
+        "status": STATUS_RUNNING,
+        "service_date": service_date,
+        "next_bus": None,
+        "last_bus": departures[-1] if departures else None,
+        "next_first_bus": None,
+        "has_suspension": has_suspension(service_date),
+    }
+    if remaining:
+        result["next_bus"] = remaining[0]
+        return result
+
+    if departures:
+        result["status"] = STATUS_ENDED
+    elif origin in list_origin_stops(home):
+        result["status"] = STATUS_NO_SERVICE
+    else:
+        result["status"] = STATUS_NO_DATA
+        return result
+
+    result["next_first_bus"] = find_next_first_bus(origin, home, service_date)
+    return result

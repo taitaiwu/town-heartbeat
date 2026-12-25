@@ -1,0 +1,218 @@
+"""timetable.py 的自動測試。
+
+執行方式（在專案根目錄）：
+    py -3.13 -m unittest discover -s tests -v
+
+計算規則用固定的小型測試資料驗證，不受真實班表更新影響；
+最後一組才讀 data/timetable/，確認真實資料可以正常查詢。
+"""
+
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import duckdb
+
+import timetable
+
+WEEKDAY_ONLY = [True] * 5 + [False] * 2
+WEEKEND_ONLY = [False] * 5 + [True] * 2
+SATURDAY_ONLY = [False] * 5 + [True, False]
+EVERY_DAY = [True] * 7
+
+# 2026-12-14 是星期一，2026-12-19 是星期六
+MONDAY = date(2026, 12, 14)
+SATURDAY = date(2026, 12, 19)
+SUSPENDED_MONDAY = date(2026, 12, 21)
+
+BOTH, ON_ONLY, OFF_ONLY = "可上下車", "只可上車", "只可下車"
+
+# 每班車：代碼、行駛日、[(站名, 分鐘數, 上下車限制), …]
+TRIPS = [
+    ("平日早班", WEEKDAY_ONLY, [("車站", 480, ON_ONLY), ("中途", 500, BOTH), ("家", 520, OFF_ONLY)]),
+    ("平日末班", WEEKDAY_ONLY, [("車站", 1260, ON_ONLY), ("中途", 1280, BOTH), ("家", 1300, OFF_ONLY)]),
+    ("假日班", WEEKEND_ONLY, [("車站", 600, ON_ONLY), ("中途", 620, BOTH), ("家", 640, OFF_ONLY)]),
+    # 反方向：比回家方向的末班車還晚，不能被當成末班車
+    ("反方向", EVERY_DAY, [("家", 1380, ON_ONLY), ("中途", 1400, BOTH), ("車站", 1420, OFF_ONLY)]),
+    # 跨午夜：23:50 從夜站出發，00:10 到中繼，00:30 到夜家
+    ("跨午夜", SATURDAY_ONLY, [("夜站", 1430, ON_ONLY), ("中繼", 1450, BOTH), ("夜家", 1470, OFF_ONLY)]),
+    # 上下車限制：下客站不能上車，上客站不能下車
+    ("限制", EVERY_DAY, [("甲", 700, ON_ONLY), ("下客站", 710, OFF_ONLY), ("上客站", 720, ON_ONLY), ("乙", 730, OFF_ONLY)]),
+]
+
+
+def write_test_data(folder):
+    """把測試班次寫成與正式資料相同欄位的 Parquet。"""
+    with duckdb.connect() as connection:
+        connection.execute(
+            """
+            CREATE TABLE stop_times (
+                trip_id VARCHAR, route_name VARCHAR, sub_route_name VARCHAR,
+                operator VARCHAR, destination VARCHAR, stop_sequence INTEGER,
+                stop_name VARCHAR, town VARCHAR, boarding VARCHAR,
+                departure_minutes INTEGER, time_type VARCHAR,
+                mon BOOLEAN, tue BOOLEAN, wed BOOLEAN, thu BOOLEAN,
+                fri BOOLEAN, sat BOOLEAN, sun BOOLEAN, data_date DATE
+            )
+            """
+        )
+        connection.execute(
+            "CREATE TABLE suspended_dates (trip_id VARCHAR, date DATE, reason VARCHAR)"
+        )
+        for trip_id, days, stops in TRIPS:
+            for index, (name, minutes, boarding) in enumerate(stops):
+                row = [trip_id, "測試", "測試", "測試客運", stops[-1][0], index + 1, name]
+                row += ["大城鄉" if name == "家" else None, boarding, minutes]
+                row += ["表訂" if index == 0 else "推估", *days, date(2026, 12, 1)]
+                marks = ", ".join(["?"] * len(row))
+                connection.execute(f"INSERT INTO stop_times VALUES ({marks})", row)
+        connection.execute(
+            "INSERT INTO suspended_dates VALUES (?, ?, ?)",
+            ["平日末班", SUSPENDED_MONDAY, "國定假日停駛"],
+        )
+        for name in ("stop_times", "suspended_dates"):
+            connection.table(name).write_parquet(str(folder / f"{name}.parquet"))
+
+
+def taiwan_time(day, hour, minute, second=0):
+    return datetime(
+        day.year, day.month, day.day, hour, minute, second,
+        tzinfo=timetable.TAIWAN_TIME,
+    )
+
+
+class RuleTest(unittest.TestCase):
+    """用小型測試資料檢查計算規則。"""
+
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as folder:
+            write_test_data(Path(folder))
+            connection = timetable.create_connection(Path(folder))
+        cls.addClassCleanup(connection.close)
+        patcher = patch.object(timetable, "_con", connection)
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
+
+    def test_before_last_bus(self):
+        result = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 12, 0))
+        self.assertEqual(result["status"], timetable.STATUS_RUNNING)
+        self.assertEqual(result["next_bus"]["trip_id"], "平日末班")
+        self.assertEqual(result["last_bus"]["departure"], taiwan_time(MONDAY, 21, 0))
+        self.assertEqual(result["last_bus"]["arrival"], taiwan_time(MONDAY, 21, 40))
+
+    def test_next_bus_is_not_last_bus(self):
+        result = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 7, 0))
+        self.assertEqual(result["next_bus"]["trip_id"], "平日早班")
+        self.assertEqual(result["last_bus"]["trip_id"], "平日末班")
+
+    def test_exact_departure_time(self):
+        """整點還算有車，過 1 秒就算開走。"""
+        on_time = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 21, 0))
+        late = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 21, 0, 1))
+        self.assertEqual(on_time["status"], timetable.STATUS_RUNNING)
+        self.assertEqual(late["status"], timetable.STATUS_ENDED)
+
+    def test_after_last_bus(self):
+        result = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 22, 0))
+        self.assertEqual(result["status"], timetable.STATUS_ENDED)
+        self.assertIsNone(result["next_bus"])
+        self.assertEqual(result["last_bus"]["trip_id"], "平日末班")
+        tomorrow = MONDAY + timedelta(days=1)
+        self.assertEqual(
+            result["next_first_bus"]["departure"], taiwan_time(tomorrow, 8, 0)
+        )
+
+    def test_opposite_direction_is_excluded(self):
+        trips = timetable.get_departures("車站", "家", MONDAY)
+        self.assertEqual([bus["trip_id"] for bus in trips], ["平日早班", "平日末班"])
+
+    def test_weekday_and_weekend(self):
+        trips = timetable.get_departures("車站", "家", SATURDAY)
+        self.assertEqual([bus["trip_id"] for bus in trips], ["假日班"])
+
+    def test_after_midnight_uses_previous_service_day(self):
+        """星期日 00:05 查詢，星期六的車 00:10 才到中繼站，仍算有車。"""
+        sunday = SATURDAY + timedelta(days=1)
+        result = timetable.find_buses("中繼", "夜家", taiwan_time(sunday, 0, 5))
+        self.assertEqual(result["status"], timetable.STATUS_RUNNING)
+        self.assertEqual(result["service_date"], SATURDAY)
+        self.assertEqual(result["last_bus"]["departure"], taiwan_time(sunday, 0, 10))
+
+    def test_before_midnight(self):
+        result = timetable.find_buses("夜站", "夜家", taiwan_time(SATURDAY, 23, 0))
+        sunday = SATURDAY + timedelta(days=1)
+        self.assertEqual(result["last_bus"]["departure"], taiwan_time(SATURDAY, 23, 50))
+        self.assertEqual(result["last_bus"]["arrival"], taiwan_time(sunday, 0, 30))
+
+    def test_no_service_today(self):
+        result = timetable.find_buses("夜站", "夜家", taiwan_time(MONDAY, 12, 0))
+        self.assertEqual(result["status"], timetable.STATUS_NO_SERVICE)
+        self.assertIsNone(result["last_bus"])
+        self.assertEqual(
+            result["next_first_bus"]["departure"], taiwan_time(SATURDAY, 23, 50)
+        )
+
+    def test_no_data(self):
+        now = taiwan_time(MONDAY, 12, 0)
+        for origin, home in [("不存在", "家"), ("車站", "夜家"), ("' OR 1=1 --", "家")]:
+            with self.subTest(origin=origin, home=home):
+                result = timetable.find_buses(origin, home, now)
+                self.assertEqual(result["status"], timetable.STATUS_NO_DATA)
+                self.assertIsNone(result["next_first_bus"])
+
+    def test_suspended_trip(self):
+        result = timetable.find_buses("車站", "家", taiwan_time(SUSPENDED_MONDAY, 7, 0))
+        self.assertEqual(result["last_bus"]["trip_id"], "平日早班")
+        self.assertTrue(result["has_suspension"])
+        normal = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 7, 0))
+        self.assertFalse(normal["has_suspension"])
+
+    def test_boarding_limits(self):
+        self.assertEqual(len(timetable.get_departures("甲", "乙", MONDAY)), 1)
+        self.assertEqual(timetable.get_departures("下客站", "乙", MONDAY), [])
+        self.assertEqual(timetable.get_departures("甲", "上客站", MONDAY), [])
+
+    def test_stop_lists(self):
+        self.assertEqual(timetable.list_home_stops("大城鄉"), ["家"])
+        self.assertEqual(sorted(timetable.list_origin_stops("家")), ["中途", "車站"])
+
+    def test_utc_time_is_converted(self):
+        """UTC 13:30 是臺灣 21:30，末班車已經開走。"""
+        now = datetime(2026, 12, 14, 13, 30, tzinfo=timezone.utc)
+        result = timetable.find_buses("車站", "家", now)
+        self.assertEqual(result["status"], timetable.STATUS_ENDED)
+
+    def test_time_without_timezone_is_rejected(self):
+        with self.assertRaises(ValueError):
+            timetable.find_buses("車站", "家", datetime(2026, 12, 14, 12, 0))
+
+    def test_time_type(self):
+        bus = timetable.get_departures("車站", "家", MONDAY)[0]
+        self.assertEqual((bus["departure_type"], bus["arrival_type"]), ("表訂", "推估"))
+
+
+class RealDataTest(unittest.TestCase):
+    """確認 data/timetable/ 的真實班表可以查詢。"""
+
+    def test_every_town_and_stop_has_origin(self):
+        for town in ("大城鄉", "芳苑鄉", "竹塘鄉"):
+            stops = timetable.list_home_stops(town)
+            self.assertTrue(stops, town)
+            for stop in stops:
+                with self.subTest(town=town, stop=stop):
+                    self.assertTrue(timetable.list_origin_stops(stop))
+
+    def test_external_access_is_disabled(self):
+        path = str(timetable.DATA_DIR / "stop_times.parquet")
+        with self.assertRaises(duckdb.PermissionException):
+            timetable.run_query("SELECT * FROM read_parquet(?)", [path])
+
+    def test_taiwan_now(self):
+        self.assertEqual(timetable.get_taiwan_now().utcoffset(), timedelta(hours=8))
+
+
+if __name__ == "__main__":
+    unittest.main()
