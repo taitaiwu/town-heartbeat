@@ -8,14 +8,17 @@
 ## 檔案結構
 
 - `docs/`：專案說明文件
-- `app.py`：Solara 頁面
-- `timetable.py`：讀取班表、計算下一班車與末班車
+- `app.py`：Solara 頁面（「今晚回家」與「服務範圍地圖」）
+- `countdown.vue`：在瀏覽器倒數的元件
+- `liff_status.vue`：LIFF SDK 測試框，發布 LINE MINI App 前要移除或改寫
+- `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
+- `timetable.py`：讀取班表與空間分析結果、計算下一班車與末班車
 - `live.py`（尚未建立）：查詢 TDX 即時到站，管理共用快取與快照模式
-- `src/`：手動執行的資料處理程式（下載、整理班表），App 不會用到
+- `src/`：手動執行的資料處理程式（下載與整理班表、空間分析、實測即時 API），App 不會用到
 - `tests/`：自動測試，執行 `py -3.13 -m unittest discover -s tests -v`
 - `data/timetable/`：整理好的班表 Parquet 檔
 - `data/snapshot/`（尚未建立）：即時資料的快照
-- `data/spatial/`（尚未建立）：鄉鎮界與空間分析結果
+- `data/spatial/`：鄉鎮界與空間分析結果；更新班表後要重跑 `src/build_spatial.py`
 - `data/raw/`：TDX 原始回應與圖資，只留在本機，不進 git
 
 ## DuckDB 規則
