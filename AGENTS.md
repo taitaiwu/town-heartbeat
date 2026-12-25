@@ -13,7 +13,7 @@
 - `liff_status.vue`：LIFF SDK 測試框，發布 LINE MINI App 前要移除或改寫
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
 - `timetable.py`：讀取班表與空間分析結果、計算下一班車與末班車
-- `live.py`（尚未建立）：查詢 TDX 即時到站，管理共用快取與快照模式
+- `live.py`：查詢 TDX 即時到站，管理共用快取與快照模式；頁面只透過 `get_live_data()` 取得資料
 - `src/`：手動執行的資料處理程式（下載與整理班表、空間分析、實測即時 API），App 不會用到
 - `tests/`：自動測試，執行 `py -3.13 -m unittest discover -s tests -v`
 - `data/timetable/`：整理好的班表 Parquet 檔
@@ -36,7 +36,7 @@
 2. **班表只讀檔案，即時資料只能經由全站共用的快取呼叫 TDX。**
    - 班表：App 只讀 `data/timetable/`。用手動執行的程式下載一次後存檔；執行前先說明預計呼叫次數並取得我的同意。
    - 即時資料：只能由 `live.py` 呼叫，所有使用者共用同一份 TTL 快取（至少 60 秒）。只有使用者開著頁面、而且快取過期時才呼叫。
-   - 開發模式：本機預設讀 `data/snapshot/` 的快照。開發或測試時要真的呼叫 TDX，先說明次數並取得我的同意。
+   - 開發模式：本機預設讀 `data/snapshot/` 的快照。環境變數 `LIVE_MODE=live` 時才會呼叫 TDX，沒有設定或其他值都只讀快照；只在 Render 設定，不要改成預設連網。開發或測試時要真的呼叫 TDX，先說明次數並取得我的同意。
    - 快照模式：可手動切換。API 失敗時，依序改用最近一次成功的資料、快照、班表。
 3. **不要寫背景輪詢**（伺服器啟動就開始、沒人看也在跑的 `while True`、`threading.Timer`、排程）。畫面上的倒數與即時資料更新只能跟著使用者的頁面走，頁面關閉就停止；倒數不重新下載資料。
 4. 呼叫 TDX 一律加 `Accept-Encoding: gzip` 與 `$select`。

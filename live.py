@@ -1,0 +1,262 @@
+"""查詢 TDX 公路客運預估到站（N1），管理全站共用的快取與快照模式。
+
+App 只能透過 get_live_data() 取得即時資料，不要在其他地方呼叫 TDX。
+這裡沒有背景輪詢：有頁面呼叫 get_live_data()，而且快取過期時，才會連網。
+
+環境變數：
+    LIVE_MODE            設成 live 才會呼叫 TDX；沒有設定或其他值都只讀快照
+    TDX_CLIENT_ID        TDX 金鑰
+    TDX_CLIENT_SECRET    TDX 金鑰
+
+注意：即時資料缺漏不代表沒有車，不可用來取代班表的末班車判斷。
+"""
+
+import gzip
+import http.client
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from datetime import datetime
+from pathlib import Path
+
+from timetable import get_taiwan_now
+
+SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "snapshot" / "live_n1.json"
+
+TOKEN_URL = (
+    "https://tdx.transportdata.tw/auth/realms/TDXConnect"
+    "/protocol/openid-connect/token"
+)
+LIVE_URL = (
+    "https://tdx.transportdata.tw/api/basic/v2/Bus/EstimatedTimeOfArrival/InterCity"
+)
+
+# 經過三鄉的公路客運路線，與班表中的路線相同（tests/test_live.py 會檢查）
+ROUTE_IDS = [
+    "THB1630", "THB1652", "THB6707", "THB6708", "THB6710", "THB6712",
+    "THB6713", "THB6714", "THB6736", "THB6737", "THB6738", "THB6743",
+]
+
+# 欄位名稱依 TDX 規格檔。實測後再刪掉用不到的欄位
+LIVE_COLUMNS = (
+    "PlateNumb,StopUID,StopName,RouteUID,RouteName,SubRouteUID,Direction,"
+    "EstimateTime,ScheduledTime,StopCountDown,StopSequence,StopStatus,"
+    "NextBusTime,IsLastBus,Estimates,DataTime,SrcTransTime,UpdateTime"
+)
+
+# 規格檔寫 $top 預設為 30，因此要明確指定。筆數達到上限時視為不完整
+MAX_ROWS = 10000
+
+# 快取有效時間。依專案規則至少 60 秒
+CACHE_SECONDS = 60
+
+# 失敗後隔多久才能再試，避免一直重複呼叫
+RETRY_SECONDS = 60
+
+# 連線最多等幾秒
+TIMEOUT_SECONDS = 10
+
+# token 到期前 5 分鐘就換新的，避免剛好在使用時過期
+TOKEN_MARGIN_SECONDS = 300
+
+# get_live_data() 會回傳的四種資料種類，頁面要照實顯示
+KIND_LIVE = "即時"
+KIND_LAST_SUCCESS = "最近一次成功的資料"
+KIND_SNAPSHOT = "快照"
+KIND_NONE = "無即時資料"
+
+
+class LiveError(Exception):
+    """查詢失敗。訊息會顯示在頁面上，不可包含金鑰或 token。"""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def describe_http_error(status):
+    """把 HTTP 狀態碼轉成看得懂的說明。"""
+    if status == 429:
+        return "TDX 呼叫次數過多（HTTP 429）"
+    if status in (400, 401, 403):
+        return f"TDX 不接受這次查詢，可能是金鑰或額度問題（HTTP {status}）"
+    return f"TDX 回應錯誤（HTTP {status}）"
+
+
+def send_request(request):
+    """送出一次請求，回傳解析後的 JSON。"""
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            body = response.read()
+            is_gzip = response.headers.get("Content-Encoding") == "gzip"
+    except urllib.error.HTTPError as error:
+        raise LiveError(describe_http_error(error.code), error.code) from error
+    except (OSError, http.client.HTTPException) as error:
+        raise LiveError("無法連線到 TDX，或等候逾時") from error
+
+    try:
+        if is_gzip:
+            body = gzip.decompress(body)
+        return json.loads(body)
+    except (OSError, EOFError, ValueError, zlib.error) as error:
+        raise LiveError("TDX 回傳的內容無法解析") from error
+
+
+def request_token():
+    """用環境變數中的金鑰登入，回傳 token 與有效秒數。"""
+    client_id = os.environ.get("TDX_CLIENT_ID", "")
+    client_secret = os.environ.get("TDX_CLIENT_SECRET", "")
+    if client_id == "" or client_secret == "":
+        raise LiveError("伺服器沒有設定 TDX 金鑰")
+
+    form = {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+    data = urllib.parse.urlencode(form).encode("utf-8")
+    headers = {"Accept-Encoding": "gzip"}
+    result = send_request(urllib.request.Request(TOKEN_URL, data=data, headers=headers))
+    try:
+        return result["access_token"], int(result["expires_in"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise LiveError("TDX 登入服務的回應格式不正確") from error
+
+
+def request_live_rows(token):
+    """呼叫一次 N1，取回三鄉相關路線的資料列。"""
+    conditions = [f"RouteUID eq '{route_id}'" for route_id in ROUTE_IDS]
+    params = {
+        "$select": LIVE_COLUMNS,
+        "$filter": " or ".join(conditions),
+        "$top": MAX_ROWS,
+        "$format": "JSON",
+    }
+    url = LIVE_URL + "?" + urllib.parse.urlencode(params, safe="$,")
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Accept-Encoding": "gzip",
+    }
+    rows = send_request(urllib.request.Request(url, headers=headers))
+    if not isinstance(rows, list):
+        raise LiveError("TDX 回傳的格式不是清單")
+    if len(rows) >= MAX_ROWS:
+        raise LiveError("TDX 回傳筆數達到上限，資料可能不完整")
+    return rows
+
+
+def make_result(kind, rows, fetched_at, message=""):
+    """組成給頁面使用的結果。"""
+    return {
+        "kind": kind,
+        "rows": rows,
+        "fetched_at": fetched_at,
+        "message": message,
+    }
+
+
+def load_snapshot(path):
+    """讀取快照檔。檔案不存在或損壞時回傳「無即時資料」，不讓 App 停止。"""
+    if not path.exists():
+        return make_result(KIND_NONE, [], None, "沒有快照檔")
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+        rows = content["rows"]
+        fetched_at = datetime.fromisoformat(content["requested_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return make_result(KIND_NONE, [], None, "快照檔無法讀取")
+    if not isinstance(rows, list):
+        return make_result(KIND_NONE, [], None, "快照檔無法讀取")
+    return make_result(KIND_SNAPSHOT, rows, fetched_at)
+
+
+class LiveCache:
+    """全站共用的即時資料快取。整個 App 只建立一個。"""
+
+    def __init__(self, snapshot, clock=time.monotonic):
+        self.snapshot = snapshot
+        # 用只會往前走的時鐘計算經過秒數；測試時可以換成假時鐘
+        self.clock = clock
+        # 同一時間只讓一個人查詢，其他人等他查完後直接用快取
+        self.lock = threading.Lock()
+        self.token = None
+        self.token_expires = 0
+        self.last_success = None
+        self.error_message = ""
+        # 到這個時間之前都不再呼叫 TDX
+        self.next_call = None
+
+    def get(self):
+        """取得資料。快取過期時才呼叫 TDX，失敗時改用替代資料。"""
+        with self.lock:
+            if self.next_call is None or self.clock() >= self.next_call:
+                self.refresh()
+            return self.choose_result()
+
+    def refresh(self):
+        """呼叫 TDX 一次，並記下結果與下次可以呼叫的時間。"""
+        try:
+            rows = request_live_rows(self.get_token())
+        except LiveError as error:
+            if error.status == 401:
+                self.token = None  # token 失效，下次重新登入
+            self.error_message = str(error)
+            self.next_call = self.clock() + RETRY_SECONDS
+            return
+        self.last_success = make_result(KIND_LIVE, rows, get_taiwan_now())
+        self.error_message = ""
+        self.next_call = self.clock() + CACHE_SECONDS
+
+    def get_token(self):
+        """token 還有效就重用，快到期才重新登入。"""
+        if self.token is None or self.clock() >= self.token_expires:
+            token, seconds = request_token()
+            self.token = token
+            self.token_expires = self.clock() + seconds - TOKEN_MARGIN_SECONDS
+        return self.token
+
+    def choose_result(self):
+        """依序選擇：即時資料、最近一次成功的資料、快照。"""
+        if self.error_message == "":
+            return dict(self.last_success)
+        if self.last_success is not None:
+            result = dict(self.last_success)
+            result["kind"] = KIND_LAST_SUCCESS
+        else:
+            result = dict(self.snapshot)
+        result["message"] = self.error_message
+        return result
+
+
+# 伺服器啟動時建立一次，所有使用者共用；這時只讀快照檔，不會連網
+_snapshot = load_snapshot(SNAPSHOT_PATH)
+_cache = LiveCache(_snapshot)
+
+
+def is_live_enabled():
+    """環境變數是否允許呼叫 TDX。沒有設定時不呼叫，避免開發時消耗額度。"""
+    return os.environ.get("LIVE_MODE", "").strip().lower() == "live"
+
+
+def get_live_data(use_snapshot=False):
+    """取得即時資料或快照，給頁面使用。
+
+    use_snapshot 是頁面上的開關，設為 True 時一定讀快照。
+    環境變數沒有允許時，頁面也不能切換成即時資料。
+
+    回傳 dict：
+        kind          資料種類（KIND_LIVE 等四種），要顯示在頁面上
+        rows          TDX 原始資料列；所有人共用，只能讀取，不要修改
+        fetched_at    取得資料的臺灣時間；沒有資料時是 None
+        message       失敗原因；正常時是空字串
+
+    kind 是 KIND_NONE 時，頁面只顯示班表。連線時可能要等幾秒。
+    """
+    if use_snapshot or not is_live_enabled():
+        return dict(_snapshot)
+    return _cache.get()

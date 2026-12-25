@@ -1,0 +1,274 @@
+"""live.py 的自動測試。
+
+執行方式（在專案根目錄）：
+    py -3.13 -m unittest discover -s tests -v
+
+全部使用模擬回應與假時鐘，不會連網，也不會呼叫 TDX。
+"""
+
+import gzip
+import io
+import json
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import live
+import timetable
+
+ROWS = [{"RouteUID": "THB6707", "StopUID": "THB1", "EstimateTime": 120}]
+SNAPSHOT_TIME = datetime(2026, 12, 28, 18, 0, tzinfo=timetable.TAIWAN_TIME)
+SNAPSHOT = live.make_result(live.KIND_SNAPSHOT, [{"StopUID": "快照站"}], SNAPSHOT_TIME)
+FAKE_KEYS = {"TDX_CLIENT_ID": "test-id", "TDX_CLIENT_SECRET": "test-secret"}
+
+
+class FakeResponse:
+    """假的 HTTP 回應。"""
+
+    def __init__(self, content, is_gzip=True):
+        body = content if isinstance(content, bytes) else json.dumps(content).encode()
+        self.body = gzip.compress(body) if is_gzip else body
+        self.headers = {"Content-Encoding": "gzip"} if is_gzip else {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *details):
+        return False
+
+    def read(self):
+        return self.body
+
+
+class FakeTdx:
+    """假的 TDX，記錄登入與查詢各被呼叫幾次。"""
+
+    def __init__(self):
+        self.logins = 0
+        self.requests = []
+        self.live_answer = ROWS
+        self.login_error = None
+        self.delay = 0
+
+    def urlopen(self, request, timeout):
+        if request.full_url == live.TOKEN_URL:
+            self.logins += 1
+            if self.login_error is not None:
+                raise self.login_error
+            token = f"token-{self.logins}"
+            return FakeResponse({"access_token": token, "expires_in": 86400})
+        self.requests.append(request)
+        time.sleep(self.delay)
+        if isinstance(self.live_answer, Exception):
+            raise self.live_answer
+        if isinstance(self.live_answer, FakeResponse):
+            return self.live_answer
+        return FakeResponse(self.live_answer)
+
+
+def http_error(status):
+    return urllib.error.HTTPError("https://example.test", status, "", {}, io.BytesIO())
+
+
+class LiveTestCase(unittest.TestCase):
+    """共用準備：假的 TDX、假時鐘、假金鑰。"""
+
+    def setUp(self):
+        self.tdx = FakeTdx()
+        self.now = 1000.0
+        self.cache = live.LiveCache(SNAPSHOT, clock=lambda: self.now)
+        environment = {**FAKE_KEYS, "LIVE_MODE": "live"}
+        for patcher in (
+            patch("urllib.request.urlopen", self.tdx.urlopen),
+            patch.dict("os.environ", environment),
+            patch.object(live, "_cache", self.cache),
+            patch.object(live, "_snapshot", SNAPSHOT),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
+class CacheTest(LiveTestCase):
+    def test_first_call_returns_live_data(self):
+        result = live.get_live_data()
+        self.assertEqual(result["kind"], live.KIND_LIVE)
+        self.assertEqual(result["rows"], ROWS)
+        self.assertEqual(result["message"], "")
+        self.assertIsNotNone(result["fetched_at"].tzinfo)
+
+    def test_no_call_until_someone_asks(self):
+        self.assertEqual((self.tdx.logins, len(self.tdx.requests)), (0, 0))
+
+    def test_only_one_call_within_60_seconds(self):
+        for _ in range(5):
+            live.get_live_data()
+        self.now += 59.9
+        live.get_live_data()
+        self.assertEqual(len(self.tdx.requests), 1)
+
+    def test_calls_again_after_60_seconds_and_reuses_token(self):
+        live.get_live_data()
+        self.now += 60
+        live.get_live_data()
+        self.assertEqual(len(self.tdx.requests), 2)
+        self.assertEqual(self.tdx.logins, 1)
+
+    def test_token_is_renewed_before_it_expires(self):
+        live.get_live_data()
+        self.now += 86400 - live.TOKEN_MARGIN_SECONDS
+        live.get_live_data()
+        self.assertEqual(self.tdx.logins, 2)
+
+    def test_simultaneous_users_share_one_call(self):
+        self.tdx.delay = 0.1
+        results = []
+        start = threading.Barrier(10)
+
+        def visit():
+            start.wait()
+            results.append(live.get_live_data())
+
+        threads = [threading.Thread(target=visit) for _ in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(self.tdx.requests), 1)
+        self.assertEqual([item["kind"] for item in results], [live.KIND_LIVE] * 10)
+
+    def test_empty_response_is_a_valid_result(self):
+        self.tdx.live_answer = []
+        result = live.get_live_data()
+        self.assertEqual((result["kind"], result["rows"]), (live.KIND_LIVE, []))
+
+
+class FailureTest(LiveTestCase):
+    def test_failure_without_history_uses_snapshot(self):
+        failures = {
+            "429": http_error(429),
+            "500": http_error(500),
+            "逾時": TimeoutError("timed out"),
+            "斷網": urllib.error.URLError("no network"),
+            "壞掉的內容": FakeResponse(b"<html>", is_gzip=False),
+            "不是清單": {"message": "error"},
+            "筆數達上限": [{}] * live.MAX_ROWS,
+        }
+        for name, answer in failures.items():
+            with self.subTest(name):
+                self.tdx.live_answer = answer
+                result = live.LiveCache(SNAPSHOT, clock=lambda: self.now).get()
+                self.assertEqual(result["kind"], live.KIND_SNAPSHOT)
+                self.assertEqual(result["fetched_at"], SNAPSHOT_TIME)
+                self.assertNotEqual(result["message"], "")
+
+    def test_failure_uses_last_success_with_its_original_time(self):
+        first = live.get_live_data()
+        self.now += 60
+        self.tdx.live_answer = http_error(429)
+        result = live.get_live_data()
+        self.assertEqual(result["kind"], live.KIND_LAST_SUCCESS)
+        self.assertEqual(result["rows"], ROWS)
+        self.assertEqual(result["fetched_at"], first["fetched_at"])
+        self.assertIn("429", result["message"])
+
+    def test_waits_before_retrying_then_recovers(self):
+        self.tdx.live_answer = http_error(429)
+        live.get_live_data()
+        self.now += 59.9
+        live.get_live_data()
+        self.assertEqual(len(self.tdx.requests), 1)
+
+        self.tdx.live_answer = ROWS
+        self.now += 0.1
+        result = live.get_live_data()
+        self.assertEqual(len(self.tdx.requests), 2)
+        self.assertEqual((result["kind"], result["message"]), (live.KIND_LIVE, ""))
+
+    def test_rejected_token_triggers_new_login_next_time(self):
+        self.tdx.live_answer = http_error(401)
+        live.get_live_data()
+        self.assertEqual(self.tdx.logins, 1)
+        self.now += 60
+        self.tdx.live_answer = ROWS
+        self.assertEqual(live.get_live_data()["kind"], live.KIND_LIVE)
+        self.assertEqual(self.tdx.logins, 2)
+
+    def test_wrong_key_does_not_query_or_leak_the_key(self):
+        self.tdx.login_error = http_error(401)
+        result = live.get_live_data()
+        live.get_live_data()
+        self.assertEqual((self.tdx.logins, len(self.tdx.requests)), (1, 0))
+        self.assertEqual(result["kind"], live.KIND_SNAPSHOT)
+        self.assertNotIn("test-secret", result["message"])
+
+    def test_missing_key_does_not_connect(self):
+        with patch.dict("os.environ", {"TDX_CLIENT_SECRET": ""}):
+            result = live.get_live_data()
+        self.assertEqual(self.tdx.logins, 0)
+        self.assertEqual(result["kind"], live.KIND_SNAPSHOT)
+        self.assertIn("金鑰", result["message"])
+
+
+class SnapshotTest(LiveTestCase):
+    def assert_snapshot_without_call(self, result):
+        self.assertEqual(result["kind"], live.KIND_SNAPSHOT)
+        self.assertEqual(result["fetched_at"], SNAPSHOT_TIME)
+        self.assertEqual((self.tdx.logins, len(self.tdx.requests)), (0, 0))
+
+    def test_page_switch_uses_snapshot(self):
+        self.assert_snapshot_without_call(live.get_live_data(use_snapshot=True))
+
+    def test_only_live_mode_may_call_tdx(self):
+        for mode in ("", "snapshot", "打錯字"):
+            with self.subTest(mode), patch.dict("os.environ", {"LIVE_MODE": mode}):
+                self.assert_snapshot_without_call(live.get_live_data())
+
+    def test_load_snapshot_file(self):
+        content = {"requested_at": SNAPSHOT_TIME.isoformat(), "rows": ROWS}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "live_n1.json"
+            path.write_text(json.dumps(content), encoding="utf-8")
+            result = live.load_snapshot(path)
+        self.assertEqual(result["kind"], live.KIND_SNAPSHOT)
+        self.assertEqual(result["rows"], ROWS)
+        self.assertEqual(result["fetched_at"], SNAPSHOT_TIME)
+
+    def test_missing_or_broken_snapshot_does_not_crash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "live_n1.json"
+            self.assertEqual(live.load_snapshot(path)["kind"], live.KIND_NONE)
+            for text in ("{壞掉", "[]", '{"rows": []}'):
+                with self.subTest(text):
+                    path.write_text(text, encoding="utf-8")
+                    self.assertEqual(live.load_snapshot(path)["kind"], live.KIND_NONE)
+
+
+class RequestTest(LiveTestCase):
+    def test_request_follows_quota_rules(self):
+        live.get_live_data()
+        request = self.tdx.requests[0]
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        self.assertEqual(request.get_header("Accept-encoding"), "gzip")
+        self.assertEqual(request.get_header("Authorization"), "Bearer token-1")
+        self.assertEqual(query["$select"], [live.LIVE_COLUMNS])
+        for route_id in live.ROUTE_IDS:
+            self.assertIn(f"RouteUID eq '{route_id}'", query["$filter"][0])
+
+    def test_cache_and_retry_are_at_least_60_seconds(self):
+        self.assertGreaterEqual(live.CACHE_SECONDS, 60)
+        self.assertGreaterEqual(live.RETRY_SECONDS, 60)
+
+    def test_routes_match_the_timetable(self):
+        rows = timetable.run_query("SELECT DISTINCT route_name FROM stop_times", [])
+        expected = {"THB" + row["route_name"] for row in rows}
+        self.assertEqual(set(live.ROUTE_IDS), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
