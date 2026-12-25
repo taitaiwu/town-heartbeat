@@ -265,7 +265,11 @@ class RequestTest(LiveTestCase):
         self.assertGreaterEqual(live.RETRY_SECONDS, 60)
 
     def test_routes_match_the_timetable(self):
-        rows = timetable.run_query("SELECT DISTINCT route_name FROM stop_times", [])
+        """即時資料目前只涵蓋停靠大城、芳苑、竹塘的路線。"""
+        rows = timetable.run_query(
+            "SELECT DISTINCT route_name FROM stop_times WHERE town IN (?, ?, ?)",
+            ["大城鄉", "芳苑鄉", "竹塘鄉"],
+        )
         expected = {"THB" + row["route_name"] for row in rows}
         self.assertEqual(set(live.ROUTE_IDS), expected)
 

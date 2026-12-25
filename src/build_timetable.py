@@ -3,21 +3,24 @@
 這支程式只能手動執行，不會呼叫 TDX，App 也不會用到它。
 
 用法：
-    py -3.13 src/build_timetable.py           整理三鄉，存到 data/timetable/
-    py -3.13 src/build_timetable.py county    整理全縣，存到 data/raw/county/（核對用，App 不會讀）
+    py -3.13 src/build_timetable.py
 
 輸入（data/raw/）：
-    intercity_stops.json      路線站序，用來查站牌座標與上下車限制
-    intercity_schedule.json   每週班表
-    town_boundary/            鄉鎮界圖資
-    整理全縣時，改讀檔名含 county 的公路客運檔案，並加上 city_ 開頭的市區公車檔案
+    intercity_stops_county.json         公路客運站序，用來查站牌座標與上下車限制
+    intercity_schedule_county_*.json    公路客運每週班表，可能分成好幾個檔案
+    city_stops.json                     市區公車站序
+    city_schedule.json                  市區公車每週班表
+    town_boundary/                      鄉鎮界圖資
 
 輸出（data/timetable/）：
     stop_times.parquet        每班車在每一站的時刻，一站一列
     suspended_dates.parquet   個別班次的停駛日期，一天一列
 
-只保留停靠大城、芳苑、竹塘的班次，但會留下該班車的所有站牌，
-因為出發地可能在三鄉以外（例如高鐵臺中站）。
+只保留停靠彰化縣的班次，但會留下該班車的所有站牌，
+因為出發地可能在縣外（例如高鐵臺中站）。
+
+不同地方的站牌可能同名，例如芳苑與伸港都有「草湖」。相距較遠的同名站會在
+站名後加上地名，寫成「草湖（芳苑鄉）」，App 查詢時才不會混在一起。
 """
 
 import json
@@ -32,16 +35,19 @@ import pandas as pd
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = PROJECT_DIR / "data" / "raw"
 OUTPUT_DIR = PROJECT_DIR / "data" / "timetable"
-COUNTY_OUTPUT_DIR = RAW_DIR / "county"
 BOUNDARY_FILE = RAW_DIR / "town_boundary" / "TOWN_MOI_1140318.shp"
 
 COUNTY = "彰化縣"
+# 服務範圍地圖（build_spatial.py）目前只做三鄉；班表是全縣 26 個鄉鎮市
 TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
+
+# 同名站牌相距超過這個距離，就當成不同地方。
+# 同一站的去程、回程站牌可能相距一公里多，所以不能設得太小
+SAME_STOP_METERS = 2000
 
 # 每一組資料：站序檔、班表檔、資料來源
 INTERCITY_SOURCE = "TDX 公路客運每週班表"
 CITY_SOURCE = "TDX 市區公車每週班表"
-TOWN_FILES = [("intercity_stops.json", "intercity_schedule.json", INTERCITY_SOURCE)]
 
 WEEKDAYS = {
     "Monday": "mon",
@@ -275,6 +281,9 @@ def build_one_source(stops_name, schedule_name, source, towns):
     suspended_rows = []
     for schedule in schedule_file["rows"]:
         for trip in schedule.get("Timetables") or []:
+            # 只有 1 站的班次無法搭乘，可能是 TDX 資料不完整
+            if len(trip["StopTimes"]) < 2:
+                continue
             stop_towns = [
                 stop_info.get(stop["StopUID"], {}).get("town")
                 for stop in trip["StopTimes"]
@@ -288,8 +297,74 @@ def build_one_source(stops_name, schedule_name, source, towns):
     return stop_rows, suspended_rows
 
 
-def build_tables(files=TOWN_FILES, towns=TOWNS):
-    """整理出班次時刻表與停駛日期表，預設只整理三鄉。"""
+def find_places(stops):
+    """查出每個站牌所在的地名。縣內只寫鄉鎮市，縣外加上縣市。"""
+    boundary = gpd.read_file(BOUNDARY_FILE, encoding="utf-8")
+    points = gpd.GeoDataFrame(
+        stops, geometry=gpd.points_from_xy(stops["lon"], stops["lat"]), crs=boundary.crs
+    )
+    joined = gpd.sjoin(
+        points,
+        boundary[["COUNTYNAME", "TOWNNAME", "geometry"]],
+        how="left",
+        predicate="within",
+    )
+    names = []
+    for row in joined.itertuples():
+        if not isinstance(row.TOWNNAME, str):
+            names.append("縣外")
+        elif row.COUNTYNAME == COUNTY:
+            names.append(row.TOWNNAME)
+        else:
+            names.append(row.COUNTYNAME + row.TOWNNAME)
+    joined["place"] = names
+    # 換成以公尺為單位的座標，才能計算距離
+    return joined.to_crs(3826)
+
+
+def split_by_distance(points):
+    """把站牌依距離分組，相距 SAME_STOP_METERS 以內的算同一組。"""
+    merged = points.buffer(SAME_STOP_METERS / 2).union_all()
+    shapes = list(getattr(merged, "geoms", [merged]))
+    return [points[points.within(shape)] for shape in shapes]
+
+
+def make_stop_labels(stop_times):
+    """替相距較遠的同名站取不同的名稱，回傳 {站牌代碼: 新站名}。"""
+    columns = ["stop_uid", "stop_name", "lat", "lon"]
+    points = find_places(stop_times[columns].drop_duplicates("stop_uid"))
+    routes = stop_times.groupby("stop_uid")["route_name"].agg(set)
+
+    labels = {}
+    for name, same_name in points.groupby("stop_name"):
+        groups = split_by_distance(same_name)
+        if len(groups) == 1:
+            continue
+        places = ["、".join(sorted(set(group["place"]))) for group in groups]
+        for group, place in zip(groups, places):
+            label = place
+            # 同一個鄉鎮有兩處同名站時，再加上路線才分得出來
+            if places.count(place) > 1:
+                names = set().union(*(routes[uid] for uid in group["stop_uid"]))
+                label += "，" + "、".join(sorted(names))
+            for uid in group["stop_uid"]:
+                labels[uid] = f"{name}（{label}）"
+        used = {labels[group["stop_uid"].iloc[0]] for group in groups}
+        if len(used) != len(groups):
+            raise BuildError(f"同名站「{name}」加上地名後仍無法分辨")
+    return labels
+
+
+def rename_stops(stop_times):
+    """套用新站名，沒有改名的維持原樣。"""
+    labels = make_stop_labels(stop_times)
+    new_names = stop_times["stop_uid"].map(labels)
+    stop_times["stop_name"] = new_names.fillna(stop_times["stop_name"])
+    return stop_times
+
+
+def build_tables(files, towns):
+    """整理出班次時刻表與停駛日期表。"""
     stop_rows = []
     suspended_rows = []
     for stops_name, schedule_name, source in files:
@@ -299,12 +374,12 @@ def build_tables(files=TOWN_FILES, towns=TOWNS):
         stop_rows += new_stops
         suspended_rows += new_suspended
 
-    stop_times = pd.DataFrame(stop_rows)
+    stop_times = rename_stops(pd.DataFrame(stop_rows))
     suspended = pd.DataFrame(suspended_rows, columns=["trip_id", "date", "reason"])
     return stop_times, suspended
 
 
-def check_tables(stop_times, towns=TOWNS):
+def check_tables(stop_times, towns):
     """存檔前檢查，不符合就停止，避免覆蓋可用的舊檔。"""
     if len(stop_times) == 0:
         raise BuildError("沒有任何停靠指定鄉鎮的班次")
@@ -319,10 +394,10 @@ def check_tables(stop_times, towns=TOWNS):
         raise BuildError("有必填欄位是空的")
 
 
-def save_parquet(table, file_name, sort_columns, output_dir=OUTPUT_DIR):
+def save_parquet(table, file_name, sort_columns):
     """先寫到暫存檔，成功後才取代舊檔。"""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    temporary = output_dir / (file_name + ".tmp")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = OUTPUT_DIR / (file_name + ".tmp")
     sorted_table = table.sort_values(sort_columns)
     with duckdb.connect() as connection:
         relation = connection.from_df(sorted_table)
@@ -334,7 +409,7 @@ def save_parquet(table, file_name, sort_columns, output_dir=OUTPUT_DIR):
         else:
             relation = relation.project("* REPLACE (data_date::DATE AS data_date)")
         relation.write_parquet(str(temporary))
-    temporary.replace(output_dir / file_name)
+    temporary.replace(OUTPUT_DIR / file_name)
 
 
 def print_summary(stop_times, suspended):
@@ -351,23 +426,12 @@ def print_summary(stop_times, suspended):
 
 
 def main():
-    arguments = sys.argv[1:]
-    if arguments not in ([], ["county"]):
-        print(__doc__)
-        return 1
     try:
-        files, towns, output_dir = TOWN_FILES, TOWNS, OUTPUT_DIR
-        if arguments == ["county"]:
-            files, towns = list_county_files(), list_county_towns()
-            output_dir = COUNTY_OUTPUT_DIR
-        stop_times, suspended = build_tables(files, towns)
+        towns = list_county_towns()
+        stop_times, suspended = build_tables(list_county_files(), towns)
         check_tables(stop_times, towns)
-        save_parquet(
-            stop_times, "stop_times.parquet", ["trip_id", "stop_sequence"], output_dir
-        )
-        save_parquet(
-            suspended, "suspended_dates.parquet", ["trip_id", "date"], output_dir
-        )
+        save_parquet(stop_times, "stop_times.parquet", ["trip_id", "stop_sequence"])
+        save_parquet(suspended, "suspended_dates.parquet", ["trip_id", "date"])
     except BuildError as error:
         print(f"整理失敗，已停止。原因：{error}")
         return 1

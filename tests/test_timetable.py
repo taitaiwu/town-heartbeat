@@ -42,6 +42,8 @@ TRIPS = [
     ("限制", EVERY_DAY, [("甲", 700, ON_ONLY), ("下客站", 710, OFF_ONLY), ("上客站", 720, ON_ONLY), ("乙", 730, OFF_ONLY)]),
     # 另一條路線比「平日早班」晚經過中途站，而且是從中途站發車，所以是表訂
     ("中途發車", WEEKDAY_ONLY, [("中途", 900, ON_ONLY), ("丙", 930, OFF_ONLY)]),
+    # 環狀路線：經過「環家」兩次，第二次是繞一圈回來
+    ("環狀", WEEKDAY_ONLY, [("環站", 600, ON_ONLY), ("環家", 610, BOTH), ("遠處", 630, BOTH), ("環家", 650, OFF_ONLY)]),
     ("經過中途", WEEKDAY_ONLY, [("丁", 940, ON_ONLY), ("中途", 960, BOTH), ("丙", 990, OFF_ONLY)]),
 ]
 
@@ -57,7 +59,8 @@ def write_test_data(folder):
                 stop_name VARCHAR, town VARCHAR, boarding VARCHAR,
                 departure_minutes INTEGER, time_type VARCHAR,
                 mon BOOLEAN, tue BOOLEAN, wed BOOLEAN, thu BOOLEAN,
-                fri BOOLEAN, sat BOOLEAN, sun BOOLEAN, data_date DATE
+                fri BOOLEAN, sat BOOLEAN, sun BOOLEAN, data_date DATE,
+                source VARCHAR
             )
             """
         )
@@ -68,7 +71,7 @@ def write_test_data(folder):
             for index, (name, minutes, boarding) in enumerate(stops):
                 row = [trip_id, "測試", "測試", "測試客運", stops[-1][0], index + 1, name]
                 row += ["大城鄉" if name == "家" else None, boarding, minutes]
-                row += ["表訂" if index == 0 else "推估", *days, date(2026, 12, 1)]
+                row += ["表訂" if index == 0 else "推估", *days, date(2026, 12, 1), "測試來源"]
                 marks = ", ".join(["?"] * len(row))
                 connection.execute(f"INSERT INTO stop_times VALUES ({marks})", row)
         connection.execute(
@@ -98,6 +101,10 @@ class RuleTest(unittest.TestCase):
         patcher = patch.object(timetable, "_con", connection)
         patcher.start()
         cls.addClassCleanup(patcher.stop)
+        # 測試資料只有一條路線，所以 1 條停駛就算假日
+        limit = patch.object(timetable, "MIN_SUSPENDED_ROUTES", 1)
+        limit.start()
+        cls.addClassCleanup(limit.stop)
 
     def test_before_last_bus(self):
         result = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 12, 0))
@@ -182,6 +189,13 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(timetable.list_home_stops("大城鄉"), ["家"])
         self.assertEqual(sorted(timetable.list_origin_stops("家")), ["中途", "車站"])
 
+    def test_loop_route_keeps_first_arrival(self):
+        """環狀路線經過家鄉站兩次時，只列先到的那一次。"""
+        trips = timetable.get_departures("環站", "環家", MONDAY)
+        self.assertEqual([bus["arrival"] for bus in trips], [taiwan_time(MONDAY, 10, 10)])
+        from_far = timetable.get_departures("遠處", "環家", MONDAY)
+        self.assertEqual([bus["arrival"] for bus in from_far], [taiwan_time(MONDAY, 10, 50)])
+
     def test_utc_time_is_converted(self):
         """UTC 13:30 是臺灣 21:30，末班車已經開走。"""
         now = datetime(2026, 12, 14, 13, 30, tzinfo=timezone.utc)
@@ -226,12 +240,31 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(scheduled["departure"], taiwan_time(date(2026, 12, 28), 17, 50))
 
     def test_every_town_and_stop_has_origin(self):
-        for town in ("大城鄉", "芳苑鄉", "竹塘鄉"):
+        rows = timetable.run_query(
+            "SELECT DISTINCT town FROM stop_times WHERE town IS NOT NULL", []
+        )
+        self.assertEqual(len(rows), 26)
+        for town in [row["town"] for row in rows]:
             stops = timetable.list_home_stops(town)
             self.assertTrue(stops, town)
             for stop in stops:
                 with self.subTest(town=town, stop=stop):
                     self.assertTrue(timetable.list_origin_stops(stop))
+
+    def test_one_suspended_route_is_not_a_holiday(self):
+        """12/31 只有 1 條路線停駛，不能讓所有人看到假日提醒；元旦則要提醒。"""
+        self.assertFalse(timetable.has_suspension(date(2026, 12, 31)))
+        self.assertTrue(timetable.has_suspension(date(2027, 1, 1)))
+
+    def test_same_name_stops_are_separated(self):
+        """芳苑與伸港都有草湖，兩邊的路線不能混在一起。"""
+        self.assertIn("草湖（芳苑鄉）", timetable.list_home_stops("芳苑鄉"))
+        self.assertIn("草湖（伸港鄉）", timetable.list_home_stops("伸港鄉"))
+        sql = "SELECT DISTINCT route_name FROM stop_times WHERE stop_name = ?"
+        fangyuan = {row["route_name"] for row in timetable.run_query(sql, ["草湖（芳苑鄉）"])}
+        shengang = {row["route_name"] for row in timetable.run_query(sql, ["草湖（伸港鄉）"])}
+        self.assertTrue(fangyuan and shengang)
+        self.assertFalse(fangyuan & shengang)
 
     def test_service_areas_cover_every_town_and_period(self):
         for day_type in ("平日", "假日"):

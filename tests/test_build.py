@@ -10,14 +10,11 @@ import sys
 import unittest
 from pathlib import Path
 
-import duckdb
-
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR / "src"))
 
 import build_timetable as build
 
-HAS_TOWN_FILES = (build.RAW_DIR / "intercity_schedule.json").exists()
 HAS_COUNTY_FILES = (build.RAW_DIR / "intercity_schedule_county_1.json").exists()
 
 
@@ -34,20 +31,6 @@ class TripIdTest(unittest.TestCase):
 
 
 class RealDataTest(unittest.TestCase):
-    @unittest.skipUnless(HAS_TOWN_FILES, "本機沒有三鄉的原始檔")
-    def test_three_towns_match_the_file_used_by_the_app(self):
-        stop_times, _ = build.build_tables()
-        path = str(build.OUTPUT_DIR / "stop_times.parquet")
-        with duckdb.connect() as connection:
-            saved = connection.execute(
-                "SELECT * FROM read_parquet(?)", [path]
-            ).fetchdf()
-        columns = ["trip_id", "stop_sequence", "stop_uid", "town", "departure_minutes"]
-        order = ["trip_id", "stop_sequence"]
-        new_rows = stop_times.sort_values(order)[columns].fillna("").values.tolist()
-        old_rows = saved.sort_values(order)[columns].fillna("").values.tolist()
-        self.assertEqual(new_rows, old_rows)
-
     @unittest.skipUnless(HAS_COUNTY_FILES, "本機沒有全縣的原始檔")
     def test_county_covers_every_town_without_duplicates(self):
         towns = build.list_county_towns()
@@ -58,6 +41,15 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(
             set(stop_times["source"]), {build.INTERCITY_SOURCE, build.CITY_SOURCE}
         )
+        # 只有 1 站的班次不能留下
+        self.assertGreaterEqual(stop_times.groupby("trip_id").size().min(), 2)
+
+        # 同名站的範圍不能太大，否則代表不同地方的站混在一起。
+        # 0.03 度約 3 公里；整串相鄰的站牌可能略超過 SAME_STOP_METERS
+        spread = stop_times.groupby("stop_name")[["lat", "lon"]].agg(
+            lambda values: values.max() - values.min()
+        )
+        self.assertLess(spread.max().max(), 0.03)
 
 
 if __name__ == "__main__":

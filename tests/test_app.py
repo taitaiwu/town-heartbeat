@@ -76,7 +76,7 @@ class BusResultTest(unittest.TestCase):
         self.assertIsNone(countdown.last_ms)
 
     def test_no_service(self):
-        text, countdown = self.show("三塊厝", "大城", taiwan_time(MONDAY, 12, 0))
+        text, countdown = self.show("三塊厝（溪湖鎮，6715、6716、6743）", "大城", taiwan_time(MONDAY, 12, 0))
         self.assertIn("當日無班次", text)
         self.assertIn("下一個營運日的首班車", text)
         self.assertIsNone(countdown.last_ms)
@@ -106,10 +106,16 @@ class HelperTest(unittest.TestCase):
     """檢查電話、連結與選單。"""
 
     def test_live_url(self):
-        main = app.get_live_url({"route_name": "6712", "sub_route_name": "6712"})
-        branch = app.get_live_url({"route_name": "6712", "sub_route_name": "6712A"})
+        main = app.get_live_url({"route_name": "6712", "sub_route_name": "6712", "source": "公路客運"})
+        branch = app.get_live_url({"route_name": "6712", "sub_route_name": "6712A", "source": "公路客運"})
         self.assertIn("rno=67120&", main)
         self.assertIn("rno=6712A&", branch)
+
+    def test_city_bus_uses_county_website(self):
+        rows = timetable.run_query("SELECT DISTINCT source FROM stop_times WHERE route_name = ?", ["7路"])
+        self.assertEqual([row["source"] for row in rows], [app.CITY_SOURCE])
+        url = app.get_live_url({"route_name": "7路", "sub_route_name": "7路", **rows[0]})
+        self.assertEqual(url, app.CITY_LIVE_URL)
 
     def test_every_operator_has_phone(self):
         rows = timetable.run_query("SELECT DISTINCT operator FROM stop_times", [])
@@ -133,7 +139,7 @@ class MapTest(unittest.TestCase):
                     figure = app.make_map(day_type, period)
                     self.assertTrue(figure.data[0].x)
                     towns = "".join(item.text for item in figure.layout.annotations)
-                    for town in app.TOWNS:
+                    for town in app.MAP_TOWNS:
                         self.assertIn(town, towns)
 
     def test_evening_has_fewer_stops(self):
@@ -188,12 +194,12 @@ class PageTest(unittest.TestCase):
 
     def test_choose_stops(self):
         box = self.show_page(taiwan_time(MONDAY, 12, 0))
-        self.choose(box, "1. 家鄉在哪一鄉？", "大城鄉")
+        self.choose(box, "1. 家鄉在哪個鄉鎮市？", "大城鄉")
         self.choose(box, "2. 在哪一站下車？", "西港")
         self.choose(box, "3. 從哪一站出發？", "二林轉運站")
         self.assertIn("18:26（推估）", get_text(box))
         # 改選別的鄉，舊的結果要清掉
-        self.choose(box, "1. 家鄉在哪一鄉？", "竹塘鄉")
+        self.choose(box, "1. 家鄉在哪個鄉鎮市？", "竹塘鄉")
         self.assertNotIn("18:26（推估）", get_text(box))
 
     def test_source_and_expired_notice(self):

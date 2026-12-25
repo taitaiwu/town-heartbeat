@@ -7,7 +7,7 @@
     get_taiwan_now()                 現在的臺灣時間
     get_data_date()                  班表資料日期
     is_expired(data_date, today)     班表是否過期
-    list_home_stops(town)            某鄉可以下車的站牌
+    list_home_stops(town)            某個鄉鎮市可以下車的站牌
     list_origin_stops(home)          有車直達家鄉站的出發站
     find_buses(origin, home, now)    下一班車、末班車與狀態
     list_service_areas(day_type)     各鄉全天與入夜後的服務範圍
@@ -37,6 +37,10 @@ MAX_DAYS_AHEAD = 14
 
 # 班表資料日期超過幾天就算過期
 MAX_DATA_AGE_DAYS = 30
+
+# 同一天至少幾條路線有班次停駛，才判斷為國定假日並提醒使用者。
+# 2026-12-31 只有 1 條路線的 1 班車停駛，真正的假日有 15 條以上
+MIN_SUSPENDED_ROUTES = 3
 
 
 def create_connection(data_dir, spatial_dir=SPATIAL_DIR):
@@ -81,8 +85,8 @@ def get_taiwan_now():
 
 
 def get_data_date():
-    """取得班表資料日期。"""
-    rows = run_query("SELECT max(data_date) AS data_date FROM stop_times", [])
+    """取得班表資料日期。公路客運與市區公車的日期不同時，用較舊的一天。"""
+    rows = run_query("SELECT min(data_date) AS data_date FROM stop_times", [])
     return rows[0]["data_date"]
 
 
@@ -111,7 +115,7 @@ def list_map_stops():
 
 
 def list_home_stops(town):
-    """列出某鄉可以下車的站牌名稱。"""
+    """列出某個鄉鎮市可以下車的站牌名稱。"""
     rows = run_query(
         """
         SELECT DISTINCT stop_name
@@ -145,12 +149,16 @@ def list_origin_stops(home):
 
 
 def has_suspension(service_date):
-    """這一天是否有任何班次停駛。有的話多半是國定假日，頁面應提醒使用者。"""
+    """這一天是否有多條路線停駛。有的話多半是國定假日，頁面應提醒使用者。"""
     rows = run_query(
-        "SELECT count(*) AS total FROM suspended_dates WHERE date = ?",
+        """
+        SELECT count(DISTINCT route_name) AS total
+        FROM stop_times
+        WHERE trip_id IN (SELECT trip_id FROM suspended_dates WHERE date = ?)
+        """,
         [service_date],
     )
-    return rows[0]["total"] > 0
+    return rows[0]["total"] >= MIN_SUSPENDED_ROUTES
 
 
 def to_datetime(service_date, minutes):
@@ -165,6 +173,7 @@ def get_departures(origin, home, service_date):
     """列出某個營運日從出發站到家鄉站的所有班次，依出發時間排序。
 
     依星期幾選班次，再扣除當天停駛的班次。
+    環狀路線可能經過家鄉站兩次，只留上車後先到的那一次。
     """
     rows = run_query(
         """
@@ -172,6 +181,7 @@ def get_departures(origin, home, service_date):
                origin.route_name,
                origin.sub_route_name,
                origin.operator,
+               origin.source,
                origin.destination,
                origin.departure_minutes AS origin_minutes,
                origin.time_type AS departure_type,
@@ -197,6 +207,10 @@ def get_departures(origin, home, service_date):
           AND origin.trip_id NOT IN (
                 SELECT trip_id FROM suspended_dates WHERE date = ?
               )
+        QUALIFY row_number() OVER (
+                  PARTITION BY origin.trip_id, origin.stop_sequence
+                  ORDER BY home.stop_sequence
+                ) = 1
         ORDER BY origin_minutes, home_minutes, origin.trip_id
         """,
         [origin, home, service_date.weekday(), service_date],
@@ -237,7 +251,7 @@ def find_buses(origin, home, now):
         last_bus        該營運日的末班車，可能已經開走；沒有時為 None
         last_scheduled_bus  該營運日最後一班在出發站有表訂時刻的車；沒有時為 None
         next_first_bus  今天沒有車可搭時，下一個營運日的首班車
-        has_suspension  該營運日是否有班次停駛（多半是國定假日）
+        has_suspension  該營運日是否有多條路線停駛（多半是國定假日）
     """
     if now.tzinfo is None:
         raise ValueError("now 必須帶有時區，請使用 get_taiwan_now()")

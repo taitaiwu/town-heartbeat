@@ -1,8 +1,8 @@
 """
-你的家鄉，今晚幾點斷線？：彰化縣大城、芳苑、竹塘三鄉的末班車 App。
+你的家鄉，今晚幾點斷線？：彰化縣 26 個鄉鎮市的末班車 App。
 
 「今晚回家」（F-04）：選擇家鄉站與出發站，顯示下一班車、末班車與倒數。
-「服務範圍地圖」（F-10）：比較全天與入夜後，有多少土地在公車站牌附近。
+「服務範圍地圖」（F-10）：比較全天與入夜後，有多少土地在公車站牌附近，目前只有三鄉。
 結果都依班表計算，不是即時動態，也不會呼叫 TDX。
 
 執行方式（Windows）：py -3.13 -m solara run app.py --no-open
@@ -28,15 +28,32 @@ settings.assets.extra_locations = [str(Path(__file__).resolve().parent / "assets
 VIEW_HOME = "今晚回家"
 VIEW_MAP = "服務範圍地圖"
 
-TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
+TOWNS = [
+    "彰化市", "員林市", "和美鎮", "鹿港鎮", "溪湖鎮", "二林鎮", "田中鎮", "北斗鎮",
+    "花壇鄉", "芬園鄉", "大村鄉", "永靖鄉", "伸港鄉", "線西鄉", "福興鄉", "秀水鄉",
+    "埔心鄉", "埔鹽鄉", "大城鄉", "芳苑鄉", "竹塘鄉", "社頭鄉", "二水鄉", "田尾鄉",
+    "埤頭鄉", "溪州鄉",
+]
+# 服務範圍地圖目前只分析這三鄉
+MAP_TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
 WEEKDAYS = "一二三四五六日"
 
-# 業者電話，來源是各業者官網（2026-12-25 查詢）。1630、1652 是國道客運
+# 業者電話，2026-12-25 與 12-26 查詢。
+# 員林、統聯、彰化客運與和美鎮公所來自各自官網；
+# 中鹿、國光、南投客運來自彰化縣公車動態資訊網（chbus.chcg.gov.tw）
 PHONES = {
     "員林客運": "04-832-1141",
     "統聯客運": "0800-241-560",
+    "彰化客運": "04-722-5111",
+    "中鹿客運": "04-2383-1067",
+    "國光客運": "02-2381-0731",
+    "南投客運": "049-298-4031",
+    "和美鎮公所": "04-756-0620",
 }
 
+# 市區公車不在公路局的網站上，要到縣府網站自己選路線
+CITY_SOURCE = "TDX 市區公車每週班表"
+CITY_LIVE_URL = "https://chbus.chcg.gov.tw/driving-map"
 LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&lan=C"
 
 LIMITS = """
@@ -44,6 +61,7 @@ LIMITS = """
 - **推估時刻可能不準。** 業者通常只公告起站的發車時刻，中途各站是推估值，請提早到站等車。
 - **國定假日班次可能不同。** 停駛資料只到 2027 年 1 月 3 日，之後的假日不會出現提醒。
 - **尚未納入幸福巴士。** 查不到車，不代表當地沒有其他交通服務。
+- **同名站可能在不同地方。** 站名後面有括號時，請確認括號裡的地名。
 - **只列出直達車，** 不包含轉乘。
 - **搭車前請向客運業者確認，** 尤其是末班車。
 """
@@ -98,7 +116,13 @@ def to_milliseconds(moment):
 
 
 def get_live_url(bus):
-    """公路局即時動態頁的網址。主路線的代碼要在編號後加 0，附屬路線直接用編號。"""
+    """官方即時動態頁的網址。
+
+    公路客運連到公路局：主路線的代碼要在編號後加 0，附屬路線直接用編號。
+    市區公車連到縣府網站。
+    """
+    if bus["source"] == CITY_SOURCE:
+        return CITY_LIVE_URL
     code = bus["sub_route_name"]
     if code == bus["route_name"]:
         code += "0"
@@ -152,7 +176,7 @@ def BusCard(title, bus, today):
 
 @solara.component
 def ContactLinks(buses):
-    """業者電話與公路局即時動態連結，相同的只列一次。"""
+    """業者電話與官方即時動態連結，相同的只列一次。"""
     operators = sorted({bus["operator"] for bus in buses})
     routes = {bus["sub_route_name"]: get_live_url(bus) for bus in buses}
 
@@ -301,7 +325,7 @@ def make_area_table(rows):
     """把各鄉全天與入夜後的比例排成 Markdown 表格。"""
     areas = {(row["town"], row["period"]): row for row in rows}
     lines = ["| 鄉 | 全天 | 入夜後 |", "|---|---:|---:|"]
-    for town in TOWNS:
+    for town in MAP_TOWNS:
         cells = []
         for period in PERIODS:
             row = areas[(town, period)]
@@ -319,6 +343,7 @@ def ServiceMap():
     figure = solara.use_memo(lambda: make_map(day_type, period), [day_type, period])
 
     solara.Text("入夜後，還有多少土地在公車站附近？", style={"font-size": "20px", "font-weight": "bold"})
+    solara.Text("目前只分析大城、芳苑、竹塘三鄉，其他鄉鎮市尚未納入。")
     solara.Text("橘色是有車停靠的站牌周圍 500 公尺。入夜後指 19:00 以後。")
     solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
     solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
@@ -343,7 +368,7 @@ def DataSource(data_date, expired):
             f"班表已過期（資料超過 {timetable.MAX_DATA_AGE_DAYS} 天），已停止倒數。"
             "以下時刻僅供參考，請向業者確認。"
         )
-    solara.Text(f"依班表計算｜來源：交通部 TDX 公路客運班表｜資料日期：{data_date}")
+    solara.Text(f"依班表計算｜來源：交通部 TDX 公路客運與市區公車班表｜資料日期：{data_date}")
 
 
 @solara.component
@@ -374,14 +399,14 @@ def Page():
             "你的家鄉，今晚幾點斷線？",
             style={"font-size": "26px", "font-weight": "bold", "line-height": "1.4"},
         )
-        solara.Text("查詢大城、芳苑、竹塘的回家末班車。")
+        solara.Text("查詢彰化縣 26 個鄉鎮市的回家末班車。")
         DataSource(data_date, expired)
 
         solara.ToggleButtonsSingle(value=view, values=[VIEW_HOME, VIEW_MAP], on_value=set_view)
         if view == VIEW_MAP:
             ServiceMap()
         else:
-            solara.Select("1. 家鄉在哪一鄉？", values=TOWNS, value=town, on_value=choose_town)
+            solara.Select("1. 家鄉在哪個鄉鎮市？", values=TOWNS, value=town, on_value=choose_town)
             if town:
                 StopSelect("2. 在哪一站下車？", timetable.list_home_stops(town), home, choose_home)
             if home:
