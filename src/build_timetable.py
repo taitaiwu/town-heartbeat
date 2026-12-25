@@ -1,14 +1,16 @@
-"""把 data/raw/ 的公路客運班表整理成 App 要讀的 Parquet。
+"""把 data/raw/ 的班表整理成 App 要讀的 Parquet。
 
 這支程式只能手動執行，不會呼叫 TDX，App 也不會用到它。
 
 用法：
-    py -3.13 src/build_timetable.py
+    py -3.13 src/build_timetable.py           整理三鄉，存到 data/timetable/
+    py -3.13 src/build_timetable.py county    整理全縣，存到 data/raw/county/（核對用，App 不會讀）
 
 輸入（data/raw/）：
     intercity_stops.json      路線站序，用來查站牌座標與上下車限制
     intercity_schedule.json   每週班表
     town_boundary/            鄉鎮界圖資
+    整理全縣時，改讀檔名含 county 的公路客運檔案，並加上 city_ 開頭的市區公車檔案
 
 輸出（data/timetable/）：
     stop_times.parquet        每班車在每一站的時刻，一站一列
@@ -30,10 +32,16 @@ import pandas as pd
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = PROJECT_DIR / "data" / "raw"
 OUTPUT_DIR = PROJECT_DIR / "data" / "timetable"
+COUNTY_OUTPUT_DIR = RAW_DIR / "county"
 BOUNDARY_FILE = RAW_DIR / "town_boundary" / "TOWN_MOI_1140318.shp"
 
 COUNTY = "彰化縣"
 TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
+
+# 每一組資料：站序檔、班表檔、資料來源
+INTERCITY_SOURCE = "TDX 公路客運每週班表"
+CITY_SOURCE = "TDX 市區公車每週班表"
+TOWN_FILES = [("intercity_stops.json", "intercity_schedule.json", INTERCITY_SOURCE)]
 
 WEEKDAYS = {
     "Monday": "mon",
@@ -78,17 +86,42 @@ def get_stop_table(route_rows):
     return pd.DataFrame(list(stops.values()))
 
 
-def add_town(stop_table):
-    """用座標判斷站牌位於三鄉中的哪一鄉；不在三鄉的留空。"""
+def read_boundary(towns):
+    """讀取指定鄉鎮的界線。"""
     if not BOUNDARY_FILE.exists():
         raise BuildError(f"找不到鄉鎮界圖資 {BOUNDARY_FILE}")
     boundary = gpd.read_file(BOUNDARY_FILE, encoding="utf-8")
     in_county = boundary["COUNTYNAME"] == COUNTY
-    in_towns = boundary["TOWNNAME"].isin(TOWNS)
+    in_towns = boundary["TOWNNAME"].isin(towns)
     boundary = boundary[in_county & in_towns]
-    if len(boundary) != len(TOWNS):
-        raise BuildError("鄉鎮界圖資中找不到完整的三鄉")
+    if len(boundary) != len(towns):
+        raise BuildError("鄉鎮界圖資中找不到指定的所有鄉鎮")
+    return boundary
 
+
+def list_county_towns():
+    """從鄉鎮界圖資列出彰化縣的 26 個鄉鎮市。"""
+    if not BOUNDARY_FILE.exists():
+        raise BuildError(f"找不到鄉鎮界圖資 {BOUNDARY_FILE}")
+    boundary = gpd.read_file(BOUNDARY_FILE, encoding="utf-8")
+    return sorted(boundary.loc[boundary["COUNTYNAME"] == COUNTY, "TOWNNAME"])
+
+
+def list_county_files():
+    """列出全縣要用的檔案。公路客運班表可能分成好幾個檔案。"""
+    paths = sorted(RAW_DIR.glob("intercity_schedule_county_*.json"))
+    if len(paths) == 0:
+        raise BuildError("找不到全縣的公路客運班表，請先下載第 3、4 批")
+    files = [
+        ("intercity_stops_county.json", path.name, INTERCITY_SOURCE) for path in paths
+    ]
+    files.append(("city_stops.json", "city_schedule.json", CITY_SOURCE))
+    return files
+
+
+def add_town(stop_table, towns):
+    """用座標判斷站牌位於哪個鄉鎮；不在指定鄉鎮的留空。"""
+    boundary = read_boundary(towns)
     # 站牌座標視為與圖資相同的 TWD97 經緯度
     points = gpd.points_from_xy(stop_table["lon"], stop_table["lat"])
     stops = gpd.GeoDataFrame(stop_table, geometry=points, crs=boundary.crs)
@@ -124,12 +157,30 @@ def to_minutes(text):
     return int(hours) * 60 + int(minutes)
 
 
+def number_schedules(schedule_rows):
+    """替同一附屬路線、同一方向的班表列編號。
+
+    TDX 有時把一條附屬路線拆成好幾列，TripID 各自從 1 開始，
+    例如市區公車 9 路與 10 路，所以要靠編號分辨不同的班次。
+    """
+    counts = {}
+    for schedule in schedule_rows:
+        route_key = (schedule["SubRouteUID"], schedule["Direction"])
+        counts[route_key] = counts.get(route_key, 0) + 1
+        schedule["part"] = counts[route_key]
+
+
 def make_trip_id(schedule, trip):
-    """組出不會重複的班次代碼。TDX 的 TripID 只在同一附屬路線內不重複。"""
-    return f"{schedule['SubRouteUID']}-{schedule['Direction']}-{trip['TripID']}"
+    """組出不會重複的班次代碼。第 2 列以後的班表列才加上編號。"""
+    trip_id = f"{schedule['SubRouteUID']}-{schedule['Direction']}-{trip['TripID']}"
+    if schedule["part"] > 1:
+        trip_id += f"-part{schedule['part']}"
+    return trip_id
 
 
-def make_stop_rows(schedule, trip, stop_info, boarding, operators, data_date):
+def make_stop_rows(
+    schedule, trip, stop_info, boarding, operators, data_date, source
+):
     """把一班車拆成一站一列。"""
     route_key = (schedule["SubRouteUID"], schedule["Direction"])
     stop_times = sorted(trip["StopTimes"], key=lambda item: item["StopSequence"])
@@ -174,7 +225,7 @@ def make_stop_rows(schedule, trip, stop_info, boarding, operators, data_date):
                 # TDX 每日時刻表顯示，只有第一站是表訂時刻
                 "time_type": "表訂" if index == 0 else "推估",
                 **service_days,
-                "source": "TDX 公路客運每週班表",
+                "source": source,
                 "data_date": data_date,
             }
         )
@@ -210,42 +261,56 @@ def make_suspended_rows(schedule, trip):
     ]
 
 
-def build_tables():
-    """整理出班次時刻表與停駛日期表。"""
-    stops_file = read_raw("intercity_stops.json")
-    schedule_file = read_raw("intercity_schedule.json")
+def build_one_source(stops_name, schedule_name, source, towns):
+    """整理一組站序檔與班表檔，只保留停靠指定鄉鎮的班次。"""
+    stops_file = read_raw(stops_name)
+    schedule_file = read_raw(schedule_name)
     data_date = date.fromisoformat(schedule_file["downloaded_at"][:10])
 
-    stop_info = add_town(get_stop_table(stops_file["rows"]))
+    stop_info = add_town(get_stop_table(stops_file["rows"]), towns)
     boarding, operators = get_boarding_and_operators(stops_file["rows"])
 
+    number_schedules(schedule_file["rows"])
     stop_rows = []
     suspended_rows = []
     for schedule in schedule_file["rows"]:
         for trip in schedule.get("Timetables") or []:
-            towns = [
+            stop_towns = [
                 stop_info.get(stop["StopUID"], {}).get("town")
                 for stop in trip["StopTimes"]
             ]
-            if not any(towns):
+            if not any(stop_towns):
                 continue
             stop_rows += make_stop_rows(
-                schedule, trip, stop_info, boarding, operators, data_date
+                schedule, trip, stop_info, boarding, operators, data_date, source
             )
             suspended_rows += make_suspended_rows(schedule, trip)
+    return stop_rows, suspended_rows
+
+
+def build_tables(files=TOWN_FILES, towns=TOWNS):
+    """整理出班次時刻表與停駛日期表，預設只整理三鄉。"""
+    stop_rows = []
+    suspended_rows = []
+    for stops_name, schedule_name, source in files:
+        new_stops, new_suspended = build_one_source(
+            stops_name, schedule_name, source, towns
+        )
+        stop_rows += new_stops
+        suspended_rows += new_suspended
 
     stop_times = pd.DataFrame(stop_rows)
     suspended = pd.DataFrame(suspended_rows, columns=["trip_id", "date", "reason"])
     return stop_times, suspended
 
 
-def check_tables(stop_times):
+def check_tables(stop_times, towns=TOWNS):
     """存檔前檢查，不符合就停止，避免覆蓋可用的舊檔。"""
     if len(stop_times) == 0:
-        raise BuildError("沒有任何停靠三鄉的班次")
-    missing_towns = set(TOWNS) - set(stop_times["town"].dropna())
+        raise BuildError("沒有任何停靠指定鄉鎮的班次")
+    missing_towns = set(towns) - set(stop_times["town"].dropna())
     if missing_towns:
-        raise BuildError(f"這些鄉沒有班次：{missing_towns}")
+        raise BuildError(f"這些鄉鎮沒有班次：{missing_towns}")
     if stop_times.duplicated(["trip_id", "stop_sequence"]).any():
         raise BuildError("同一班車有重複的站序")
     # 上下車限制允許空白，其餘欄位都要有值
@@ -254,10 +319,10 @@ def check_tables(stop_times):
         raise BuildError("有必填欄位是空的")
 
 
-def save_parquet(table, file_name, sort_columns):
+def save_parquet(table, file_name, sort_columns, output_dir=OUTPUT_DIR):
     """先寫到暫存檔，成功後才取代舊檔。"""
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = OUTPUT_DIR / (file_name + ".tmp")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    temporary = output_dir / (file_name + ".tmp")
     sorted_table = table.sort_values(sort_columns)
     with duckdb.connect() as connection:
         relation = connection.from_df(sorted_table)
@@ -269,11 +334,11 @@ def save_parquet(table, file_name, sort_columns):
         else:
             relation = relation.project("* REPLACE (data_date::DATE AS data_date)")
         relation.write_parquet(str(temporary))
-    temporary.replace(OUTPUT_DIR / file_name)
+    temporary.replace(output_dir / file_name)
 
 
 def print_summary(stop_times, suspended):
-    """列出三鄉各自的路線、站名數與班次數。"""
+    """列出各鄉鎮的路線、站名數與班次數。"""
     print(f"班次 {stop_times['trip_id'].nunique()} 班，時刻 {len(stop_times)} 筆")
     print(f"停駛日期 {len(suspended)} 筆")
     print(f"沒有上下車資訊的時刻 {stop_times['boarding'].isna().sum()} 筆")
@@ -286,11 +351,23 @@ def print_summary(stop_times, suspended):
 
 
 def main():
+    arguments = sys.argv[1:]
+    if arguments not in ([], ["county"]):
+        print(__doc__)
+        return 1
     try:
-        stop_times, suspended = build_tables()
-        check_tables(stop_times)
-        save_parquet(stop_times, "stop_times.parquet", ["trip_id", "stop_sequence"])
-        save_parquet(suspended, "suspended_dates.parquet", ["trip_id", "date"])
+        files, towns, output_dir = TOWN_FILES, TOWNS, OUTPUT_DIR
+        if arguments == ["county"]:
+            files, towns = list_county_files(), list_county_towns()
+            output_dir = COUNTY_OUTPUT_DIR
+        stop_times, suspended = build_tables(files, towns)
+        check_tables(stop_times, towns)
+        save_parquet(
+            stop_times, "stop_times.parquet", ["trip_id", "stop_sequence"], output_dir
+        )
+        save_parquet(
+            suspended, "suspended_dates.parquet", ["trip_id", "date"], output_dir
+        )
     except BuildError as error:
         print(f"整理失敗，已停止。原因：{error}")
         return 1
