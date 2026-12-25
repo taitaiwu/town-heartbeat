@@ -12,6 +12,7 @@ from datetime import date, datetime
 from unittest.mock import patch
 
 import solara
+from solara.server import settings
 
 import app
 import timetable
@@ -114,6 +115,15 @@ class HelperTest(unittest.TestCase):
         rows = timetable.run_query("SELECT DISTINCT operator FROM stop_times", [])
         for row in rows:
             self.assertIn(row["operator"], app.PHONES)
+
+
+class AssetTest(unittest.TestCase):
+    """檢查 LINE 斷線修正（B-02）的檔案有被 Solara 找到。"""
+
+    def test_custom_js_is_used(self):
+        found = [path / "custom.js" for path in settings.assets.extra_paths()]
+        self.assertTrue(found and found[0].is_file())
+        self.assertIn("pagehide", found[0].read_text(encoding="utf-8"))
 
 
 class PageTest(unittest.TestCase):

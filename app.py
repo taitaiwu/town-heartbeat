@@ -7,12 +7,19 @@
 執行方式（Windows）：py -3.13 -m solara run app.py --no-open
 """
 
+from pathlib import Path
+
 import solara
+from solara.server import settings
 
 import timetable
 
 # LINE MINI App 開發版（Developing）的 LIFF ID。它會出現在網址裡，不是金鑰。
 LIFF_ID = "2013395650-dV7cghZf"
+
+# 讓 Solara 載入 assets/custom.js，避免在 LINE 裡斷線（B-02）。
+# 預設會去專案的上一層找 assets，所以要自己指定。
+settings.assets.extra_locations = [str(Path(__file__).resolve().parent / "assets")]
 
 TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
 WEEKDAYS = "一二三四五六日"
