@@ -354,7 +354,7 @@ def ServiceMap():
     solara.Markdown(f"**{day_type}服務範圍占全鄉面積的比例**\n\n" + make_area_table(rows))
     solara.Text(
         f"依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
-        "來源：交通部 TDX 公路客運班表、內政部鄉鎮市區界線（1140318）、"
+        "來源：交通部運輸資料流通服務平臺（TDX）公路客運班表、內政部鄉鎮市區界線（1140318）、"
         "彰化縣政府主計處面積（2025 年 12 月）"
     )
     solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)
@@ -368,7 +368,7 @@ def DataSource(data_date, expired):
             f"班表已過期（資料超過 {timetable.MAX_DATA_AGE_DAYS} 天），已停止倒數。"
             "以下時刻僅供參考，請向業者確認。"
         )
-    solara.Text(f"依班表計算｜來源：交通部 TDX 公路客運與市區公車班表｜資料日期：{data_date}")
+    solara.Text(f"依班表計算｜來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表｜資料日期：{data_date}")
 
 
 @solara.component
