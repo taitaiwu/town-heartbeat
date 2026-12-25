@@ -1,14 +1,18 @@
 """
 你的家鄉，今晚幾點斷線？：彰化縣大城、芳苑、竹塘三鄉的末班車 App。
 
-「今晚回家」頁面（F-04）：選擇家鄉站與出發站，顯示下一班車、末班車與倒數。
+「今晚回家」（F-04）：選擇家鄉站與出發站，顯示下一班車、末班車與倒數。
+「服務範圍地圖」（F-10）：比較全天與入夜後，有多少土地在公車站牌附近。
 結果都依班表計算，不是即時動態，也不會呼叫 TDX。
 
 執行方式（Windows）：py -3.13 -m solara run app.py --no-open
 """
 
+import json
+import math
 from pathlib import Path
 
+import plotly.graph_objects as go
 import solara
 from solara.server import settings
 
@@ -20,6 +24,9 @@ LIFF_ID = "2013395650-dV7cghZf"
 # 讓 Solara 載入 assets/custom.js，避免在 LINE 裡斷線（B-02）。
 # 預設會去專案的上一層找 assets，所以要自己指定。
 settings.assets.extra_locations = [str(Path(__file__).resolve().parent / "assets")]
+
+VIEW_HOME = "今晚回家"
+VIEW_MAP = "服務範圍地圖"
 
 TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
 WEEKDAYS = "一二三四五六日"
@@ -40,6 +47,31 @@ LIMITS = """
 - **只列出直達車，** 不包含轉乘。
 - **搭車前請向客運業者確認，** 尤其是末班車。
 """
+
+# 日型與時段的名稱要和 src/build_spatial.py 相同
+DAY_TYPES = ["平日", "假日"]
+PERIODS = ["全天", "入夜後"]
+
+# 鄉名在地圖上的位置（經度、緯度），選在界線內沒有站牌的地方，避免蓋住站牌
+TOWN_LABELS = {
+    "大城鄉": (120.275, 23.882),
+    "芳苑鄉": (120.354, 24.021),
+    "竹塘鄉": (120.427, 23.844),
+}
+
+MAP_LIMITS = """
+- **500 公尺是直線距離，** 不是實際步行路線。
+- **比例是土地面積，不是人口。** 有些沒被涵蓋的土地可能沒有人住。
+- **「有車」只表示有班次停靠，** 其中少數班次只能上車或只能下車。
+- **中途各站的時刻是推估值，** 接近 19:00 的班次可能前後有出入。
+- **沒有扣除國定假日停駛，** 也尚未納入幸福巴士。
+- **比例以官方面積計算。** 圖上沿海兩鄉的範圍比官方面積大，推測包含潮間帶或海域。
+"""
+
+# 鄉鎮界與服務範圍的圖形，伺服器啟動時讀一次
+MAP_FILE = Path(__file__).resolve().parent / "data" / "spatial" / "map_layers.geojson"
+MAP_FEATURES = json.loads(MAP_FILE.read_text(encoding="utf-8"))["features"]
+MAP_STOPS = timetable.list_map_stops()
 
 
 @solara.component_vue("liff_status.vue")
@@ -180,6 +212,129 @@ def BusResult(result, now, expired, on_refresh):
         ContactLinks(buses)
 
 
+def get_outline(geometry):
+    """把多邊形的外框轉成 Plotly 的經度、緯度清單，圖形之間用 None 隔開。"""
+    polygons = geometry["coordinates"]
+    if geometry["type"] == "Polygon":
+        polygons = [polygons]
+    lons, lats = [], []
+    for polygon in polygons:
+        # 一個多邊形可能有外框與內部的洞，都要畫
+        for ring in polygon:
+            lons += [point[0] for point in ring] + [None]
+            lats += [point[1] for point in ring] + [None]
+    return lons, lats
+
+
+def add_service_layer(figure, day_type, period):
+    """畫出站牌 500 公尺內的範圍。"""
+    lons, lats = [], []
+    for feature in MAP_FEATURES:
+        info = feature["properties"]
+        if info["day_type"] == day_type and info["period"] == period:
+            new_lons, new_lats = get_outline(feature["geometry"])
+            lons += new_lons
+            lats += new_lats
+    figure.add_trace(
+        go.Scatter(
+            x=lons, y=lats, mode="lines", fill="toself", name="站牌 500 公尺內",
+            line={"color": "#e8833a", "width": 1}, fillcolor="rgba(232, 131, 58, 0.35)",
+            hoverinfo="skip",
+        )
+    )
+
+
+def add_town_layer(figure):
+    """畫出三鄉的界線與名稱。"""
+    for feature in MAP_FEATURES:
+        if feature["properties"]["layer"] != "鄉鎮界":
+            continue
+        town = feature["properties"]["town"]
+        lons, lats = get_outline(feature["geometry"])
+        figure.add_trace(
+            go.Scatter(
+                x=lons, y=lats, mode="lines", line={"color": "#555", "width": 1.5},
+                hoverinfo="skip", showlegend=False,
+            )
+        )
+        lon, lat = TOWN_LABELS[town]
+        figure.add_annotation(
+            x=lon, y=lat, text=f"<b>{town}</b>", showarrow=False, font={"size": 14, "color": "#222"},
+        )
+
+
+def add_stop_layer(figure, stops, name, color):
+    """畫出一組站牌，點選時顯示站名。"""
+    figure.add_trace(
+        go.Scatter(
+            x=[stop["lon"] for stop in stops], y=[stop["lat"] for stop in stops],
+            text=[stop["stop_name"] for stop in stops], mode="markers", name=name,
+            marker={"color": color, "size": 6}, hovertemplate="%{text}<extra>" + name + "</extra>",
+        )
+    )
+
+
+def make_map(day_type, period):
+    """畫出某種日型、某個時段的服務範圍地圖。"""
+    column = day_type + period
+    figure = go.Figure()
+    add_service_layer(figure, day_type, period)
+    add_town_layer(figure)
+    add_stop_layer(figure, [stop for stop in MAP_STOPS if not stop[column]], "沒有車的站牌", "#b0b0b0")
+    add_stop_layer(figure, [stop for stop in MAP_STOPS if stop[column]], "有車的站牌", "#b5480b")
+
+    # 在這個緯度，經度 1 度比緯度 1 度短，要調整比例，圓才不會變成橢圓
+    middle_lat = sum(stop["lat"] for stop in MAP_STOPS) / len(MAP_STOPS)
+    figure.update_xaxes(visible=False)
+    figure.update_yaxes(visible=False, scaleanchor="x", scaleratio=1 / math.cos(math.radians(middle_lat)))
+    figure.update_layout(
+        autosize=True, height=480, margin={"l": 0, "r": 0, "t": 0, "b": 0},
+        plot_bgcolor="white",
+        # 關閉拖曳，手機上滑過地圖時才能繼續捲動頁面
+        dragmode=False,
+        legend={"orientation": "h", "x": 0, "y": 0, "yanchor": "top"},
+    )
+    return figure
+
+
+def make_area_table(rows):
+    """把各鄉全天與入夜後的比例排成 Markdown 表格。"""
+    areas = {(row["town"], row["period"]): row for row in rows}
+    lines = ["| 鄉 | 全天 | 入夜後 |", "|---|---:|---:|"]
+    for town in TOWNS:
+        cells = []
+        for period in PERIODS:
+            row = areas[(town, period)]
+            cells.append(f"{row['covered_ratio']:.1%}（{row['covered_km2']:.1f} km²）")
+        lines.append(f"| {town} | {cells[0]} | {cells[1]} |")
+    return "\n".join(lines)
+
+
+@solara.component
+def ServiceMap():
+    """服務範圍地圖：切換日型與時段，並列出各鄉的比例。"""
+    day_type, set_day_type = solara.use_state(DAY_TYPES[0])
+    period, set_period = solara.use_state(PERIODS[0])
+    rows = timetable.list_service_areas(day_type)
+    figure = solara.use_memo(lambda: make_map(day_type, period), [day_type, period])
+
+    solara.Text("入夜後，還有多少土地在公車站附近？", style={"font-size": "20px", "font-weight": "bold"})
+    solara.Text("橘色是有車停靠的站牌周圍 500 公尺。入夜後指 19:00 以後。")
+    solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
+    solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
+    # 寬度設 0 再撐到 100%，地圖才不會把整個頁面撐寬，超出手機畫面
+    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
+        solara.FigurePlotly(figure, dependencies=[day_type, period])
+
+    solara.Markdown(f"**{day_type}服務範圍占全鄉面積的比例**\n\n" + make_area_table(rows))
+    solara.Text(
+        f"依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
+        "來源：交通部 TDX 公路客運班表、內政部鄉鎮市區界線（1140318）、"
+        "彰化縣政府主計處面積（2025 年 12 月）"
+    )
+    solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)
+
+
 @solara.component
 def DataSource(data_date, expired):
     """班表的種類、來源與資料日期。"""
@@ -196,6 +351,7 @@ def Page():
     town, set_town = solara.use_state(None)
     home, set_home = solara.use_state(None)
     origin, set_origin = solara.use_state(None)
+    view, set_view = solara.use_state(VIEW_HOME)
     # 數字加 1 就會重新執行 Page，用新的時間再算一次
     _, set_refresh_count = solara.use_state(0)
 
@@ -221,18 +377,22 @@ def Page():
         solara.Text("查詢大城、芳苑、竹塘的回家末班車。")
         DataSource(data_date, expired)
 
-        solara.Select("1. 家鄉在哪一鄉？", values=TOWNS, value=town, on_value=choose_town)
-        if town:
-            StopSelect("2. 在哪一站下車？", timetable.list_home_stops(town), home, choose_home)
-        if home:
-            StopSelect("3. 從哪一站出發？", timetable.list_origin_stops(home), origin, set_origin)
-        if origin:
-            BusResult(
-                timetable.find_buses(origin, home, now),
-                now,
-                expired,
-                on_refresh=lambda: set_refresh_count(lambda count: count + 1),
-            )
+        solara.ToggleButtonsSingle(value=view, values=[VIEW_HOME, VIEW_MAP], on_value=set_view)
+        if view == VIEW_MAP:
+            ServiceMap()
+        else:
+            solara.Select("1. 家鄉在哪一鄉？", values=TOWNS, value=town, on_value=choose_town)
+            if town:
+                StopSelect("2. 在哪一站下車？", timetable.list_home_stops(town), home, choose_home)
+            if home:
+                StopSelect("3. 從哪一站出發？", timetable.list_origin_stops(home), origin, set_origin)
+            if origin:
+                BusResult(
+                    timetable.find_buses(origin, home, now),
+                    now,
+                    expired,
+                    on_refresh=lambda: set_refresh_count(lambda count: count + 1),
+                )
 
-        solara.Markdown("### 使用限制\n" + LIMITS)
+            solara.Markdown("### 使用限制\n" + LIMITS)
         LiffStatus(liff_id=LIFF_ID)

@@ -233,6 +233,20 @@ class RealDataTest(unittest.TestCase):
                 with self.subTest(town=town, stop=stop):
                     self.assertTrue(timetable.list_origin_stops(stop))
 
+    def test_service_areas_cover_every_town_and_period(self):
+        for day_type in ("平日", "假日"):
+            rows = timetable.list_service_areas(day_type)
+            found = {(row["town"], row["period"]) for row in rows}
+            self.assertEqual(len(rows), 6)
+            self.assertEqual(len(found), 6)
+        self.assertEqual(timetable.list_service_areas("不存在"), [])
+
+    def test_map_stops(self):
+        stops = timetable.list_map_stops()
+        self.assertTrue(stops)
+        for name in ("平日全天", "平日入夜後", "假日全天", "假日入夜後"):
+            self.assertIn(name, stops[0])
+
     def test_external_access_is_disabled(self):
         path = str(timetable.DATA_DIR / "stop_times.parquet")
         with self.assertRaises(duckdb.PermissionException):

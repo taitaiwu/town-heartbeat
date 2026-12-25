@@ -1,6 +1,6 @@
 """讀取整理好的班表，計算下一班車與末班車。
 
-這裡只讀 data/timetable/ 的 Parquet，不連網，也不呼叫 TDX。
+這裡只讀 data/timetable/ 與 data/spatial/ 的 Parquet，不連網，也不呼叫 TDX。
 所有結果都依班表計算，不是即時動態。
 
 主要給頁面使用的函式：
@@ -10,6 +10,8 @@
     list_home_stops(town)            某鄉可以下車的站牌
     list_origin_stops(home)          有車直達家鄉站的出發站
     find_buses(origin, home, now)    下一班車、末班車與狀態
+    list_service_areas(day_type)     各鄉全天與入夜後的服務範圍
+    list_map_stops()                 地圖上的站牌
 """
 
 from datetime import datetime, timedelta, timezone
@@ -18,6 +20,7 @@ from pathlib import Path
 import duckdb
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / "timetable"
+SPATIAL_DIR = Path(__file__).resolve().parent / "data" / "spatial"
 
 # Asia/Taipei 沒有日光節約時間，固定比 UTC 快 8 小時。
 # 用固定時差，就不必依賴伺服器有沒有安裝時區資料。
@@ -36,7 +39,7 @@ MAX_DAYS_AHEAD = 14
 MAX_DATA_AGE_DAYS = 30
 
 
-def create_connection(data_dir):
+def create_connection(data_dir, spatial_dir=SPATIAL_DIR):
     """把 Parquet 讀進記憶體，然後關閉 DuckDB 的讀檔與連網功能。"""
     connection = duckdb.connect()
     connection.execute(
@@ -46,6 +49,14 @@ def create_connection(data_dir):
     connection.execute(
         "CREATE TABLE suspended_dates AS SELECT * FROM read_parquet(?)",
         [str(data_dir / "suspended_dates.parquet")],
+    )
+    connection.execute(
+        "CREATE TABLE service_area AS SELECT * FROM read_parquet(?)",
+        [str(spatial_dir / "service_area.parquet")],
+    )
+    connection.execute(
+        "CREATE TABLE map_stops AS SELECT * FROM read_parquet(?)",
+        [str(spatial_dir / "stops.parquet")],
     )
     # 建完表就關閉，不要移除這一行；之後的查詢都讀不到檔案
     connection.execute("SET enable_external_access = false")
@@ -78,6 +89,25 @@ def get_data_date():
 def is_expired(data_date, today):
     """班表是否過期。剛好 30 天仍有效，第 31 天起算過期。"""
     return (today - data_date).days > MAX_DATA_AGE_DAYS
+
+
+def list_service_areas(day_type):
+    """列出某種日型（平日或假日）各鄉全天與入夜後的服務範圍。"""
+    return run_query(
+        """
+        SELECT town, period, stop_count, covered_km2, official_km2,
+               covered_ratio, data_date
+        FROM service_area
+        WHERE day_type = ?
+        ORDER BY town, period
+        """,
+        [day_type],
+    )
+
+
+def list_map_stops():
+    """列出地圖上的站牌。「平日全天」等四個欄位記錄該時段有沒有車。"""
+    return run_query("SELECT * FROM map_stops ORDER BY stop_uid", [])
 
 
 def list_home_stops(town):

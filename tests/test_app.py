@@ -1,9 +1,9 @@
-"""app.py 的自動測試：用固定的時間重現四種畫面與過期狀態。
+"""app.py 的自動測試：用固定的時間重現四種畫面與過期狀態，並檢查地圖。
 
 執行方式（在專案根目錄）：
     py -3.13 -m unittest discover -s tests -v
 
-讀的是 data/timetable/ 的真實班表。更新班表後，若例子中的時刻改變，
+讀的是 data/timetable/ 與 data/spatial/ 的真實資料。更新班表後，若例子中的時刻改變，
 這裡的預期結果也要跟著改。
 """
 
@@ -115,6 +115,47 @@ class HelperTest(unittest.TestCase):
         rows = timetable.run_query("SELECT DISTINCT operator FROM stop_times", [])
         for row in rows:
             self.assertIn(row["operator"], app.PHONES)
+
+
+class MapTest(unittest.TestCase):
+    """檢查服務範圍地圖。"""
+
+    def get_stop_count(self, day_type, period):
+        """從圖中取出有車的站牌數。"""
+        figure = app.make_map(day_type, period)
+        trace = next(item for item in figure.data if item.name == "有車的站牌")
+        return len(trace.x)
+
+    def test_every_choice_can_be_drawn(self):
+        for day_type in app.DAY_TYPES:
+            for period in app.PERIODS:
+                with self.subTest(day_type=day_type, period=period):
+                    figure = app.make_map(day_type, period)
+                    self.assertTrue(figure.data[0].x)
+                    towns = "".join(item.text for item in figure.layout.annotations)
+                    for town in app.TOWNS:
+                        self.assertIn(town, towns)
+
+    def test_evening_has_fewer_stops(self):
+        for day_type in app.DAY_TYPES:
+            self.assertLess(self.get_stop_count(day_type, "入夜後"), self.get_stop_count(day_type, "全天"))
+
+    def test_outline_separates_shapes(self):
+        square = [[0, 0], [1, 0], [1, 1], [0, 0]]
+        lons, lats = app.get_outline({"type": "MultiPolygon", "coordinates": [[square], [square]]})
+        self.assertEqual(lons, [0, 1, 1, 0, None] * 2)
+        self.assertEqual(lats, [0, 0, 1, 0, None] * 2)
+
+    def test_source_is_shown(self):
+        box, rc = solara.render(app.ServiceMap(), handle_error=False)
+        self.addCleanup(rc.close)
+        text = get_text(box)
+        self.assertIn("不是即時資料", text)
+        self.assertIn("班表日期：2026-12-25", text)
+
+    def test_area_table(self):
+        table = app.make_area_table(timetable.list_service_areas("平日"))
+        self.assertIn("| 大城鄉 | 14.0%（8.9 km²） | 4.9%（3.1 km²） |", table)
 
 
 class AssetTest(unittest.TestCase):

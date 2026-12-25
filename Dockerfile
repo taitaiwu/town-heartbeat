@@ -10,6 +10,9 @@ FROM python:3.13-slim
 # 讓 print 與錯誤訊息立刻出現在 Render 的 Logs
 ENV PYTHONUNBUFFERED=1
 
+# 關閉 Solara 右下角的浮水印，避免在手機上遮住車班卡片的文字
+ENV SOLARA_THEME_SHOW_BANNER=false
+
 WORKDIR /app
 
 # 先安裝套件再複製程式：只改程式時，Docker 可以沿用已裝好的套件，不必重裝
