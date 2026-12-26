@@ -2,6 +2,23 @@
 
 最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
 
+## 2026-12-27（八）：鄉鎮病歷頁已完成，待提交與部署（F-07）
+
+- **分支**：`main`，程式與文件都尚未提交。
+- **已完成**：
+  - 新增 `src/download_profile.py`、`src/build_profile.py`、`data/profile/town_profile.parquet` 與 `tests/test_profile.py`。
+  - `timetable.py` 新增 `list_town_profiles()`；`app.py` 新增「鄉鎮病歷」頁，並縮小最上方按鈕的留白。
+  - `README.md`、`AGENTS.md`、`01_plan.md`、`02_improve_list.md` 已同步。
+- **驗證**：自動測試 163 項通過；Chrome 375 px 寬不需左右捲動，按鈕可切到「今晚回家」；Docker 版可啟動並讀到 26 個鄉鎮市。沒有呼叫 TDX。
+- **決定**：提前製作 F-07；不打電話向診所確認看診時段，以健保署登記為準，取代下方各段的電話抽查（user，2026-12-27）。
+- **注意**：
+  - 推送後 Render 可能自動部署，公車位置（F-12）也會一起上線，但它還沒用真實資料驗證。
+  - 更新診所資料時，先執行 `py -3.13 src/download_profile.py --refresh`，再執行 `py -3.13 src/build_profile.py`。
+- **下一步**：
+  1. 執行 `py -3.13 src/probe_daytime.py` 實測 A1（F-12），通過後再推送。
+  2. 部署後用手機與 LINE 確認鄉鎮病歷。
+  3. 錄製快照（F-09）與製作投影片（D-07）。
+
 ## 2026-12-27（七）：鄉鎮病歷的資料來源與授權已查清，納入消防分隊（F-07）
 
 - **分支**：`main`，只改文件，尚未提交。

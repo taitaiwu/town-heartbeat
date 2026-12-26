@@ -8,7 +8,7 @@
 ## 檔案結構
 
 - `docs/`：專案說明文件
-- `app.py`：Solara 頁面（「今晚回家」「鄉鎮心跳」與「服務範圍地圖」）
+- `app.py`：Solara 頁面（「今晚回家」「鄉鎮心跳」「鄉鎮病歷」與「服務範圍地圖」）
 - `countdown.vue`：在瀏覽器倒數的元件
 - `liff_status.vue`：LIFF SDK 測試框，發布 LINE MINI App 前要移除或改寫
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
@@ -19,6 +19,7 @@
 - `data/timetable/`：整理好的班表 Parquet 檔
 - `data/snapshot/`（尚未建立）：即時資料的快照，`live_n1.json` 是到站、`live_a1.json` 是車輛位置
 - `data/spatial/`：鄉鎮界與空間分析結果；更新班表後要重跑 `src/build_spatial.py`
+- `data/profile/`：鄉鎮病歷的人口、學校、診所與消防分隊；由 `src/download_profile.py` 下載、`src/build_profile.py` 整理
 - `data/raw/`：TDX 原始回應與圖資，只留在本機，不進 git
 
 ## DuckDB 規則
