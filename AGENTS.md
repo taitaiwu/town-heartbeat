@@ -8,7 +8,7 @@
 ## 檔案結構
 
 - `docs/`：專案說明文件
-- `app.py`：Solara 頁面（「今晚回家」與「服務範圍地圖」）
+- `app.py`：Solara 頁面（「今晚回家」「鄉鎮心跳」與「服務範圍地圖」）
 - `countdown.vue`：在瀏覽器倒數的元件
 - `liff_status.vue`：LIFF SDK 測試框，發布 LINE MINI App 前要移除或改寫
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改

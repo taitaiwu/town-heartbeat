@@ -268,6 +268,19 @@ class RuleTest(unittest.TestCase):
         only_estimated = timetable.find_buses("中途", "家", now)
         self.assertIsNone(only_estimated["last_scheduled_bus"])
 
+    def test_town_trips(self):
+        """不分方向列出停靠該鄉的車次，並扣除停駛與當天不行駛的班次。"""
+        def list_trips(day):
+            return [(trip["trip_id"], trip["departure_minutes"]) for trip in timetable.list_town_trips("大城鄉", day)]
+
+        self.assertEqual(list_trips(MONDAY), [("平日早班", 520), ("平日末班", 1300), ("反方向", 1380)])
+        self.assertEqual(list_trips(SUSPENDED_MONDAY), [("平日早班", 520), ("反方向", 1380)])
+        self.assertEqual(list_trips(SATURDAY), [("假日班", 640), ("反方向", 1380)])
+
+    def test_untimed_trips(self):
+        self.assertEqual(timetable.count_untimed_trips("大城鄉", MONDAY), 1)
+        self.assertEqual(timetable.count_untimed_trips("大城鄉", SATURDAY), 0)
+
     def test_expired(self):
         data_date = date(2026, 12, 25)
         self.assertFalse(timetable.is_expired(data_date, date(2027, 1, 24)))
@@ -286,6 +299,19 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(last["departure"], taiwan_time(date(2026, 12, 28), 18, 26))
         self.assertEqual(scheduled["sub_route_name"], "6712A")
         self.assertEqual(scheduled["departure"], taiwan_time(date(2026, 12, 28), 17, 50))
+
+    def test_town_trips_match_parquet(self):
+        """三鄉的班次數與直接查 Parquet 的結果相同，同一車次只算一次。"""
+        path = str(timetable.DATA_DIR / "stop_times.parquet")
+        for column, day in (("mon", date(2026, 12, 28)), ("sat", date(2027, 1, 9))):
+            with duckdb.connect() as connection:
+                rows = connection.execute(
+                    f"SELECT town, count(DISTINCT trip_id) FROM read_parquet(?) WHERE {column} GROUP BY town", [path]
+                ).fetchall()
+            expected = dict(rows)
+            for town in ("大城鄉", "芳苑鄉", "竹塘鄉"):
+                with self.subTest(town=town, day=day):
+                    self.assertEqual(len(timetable.list_town_trips(town, day)), expected[town])
 
     def test_every_town_and_stop_has_origin(self):
         rows = timetable.run_query(

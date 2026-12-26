@@ -301,6 +301,56 @@ class MapTest(unittest.TestCase):
         self.assertIn("| 大城鄉 | 14.0%（8.9 km²） | 4.9%（3.1 km²） |", table)
 
 
+class HeartbeatTest(unittest.TestCase):
+    """檢查鄉鎮心跳。"""
+
+    def show(self, now, expired=False):
+        element = app.TownHeartbeats(now, date(2026, 12, 25), expired, on_refresh=lambda: None)
+        box, rc = solara.render(element, handle_error=False)
+        self.addCleanup(rc.close)
+        return box, get_text(box)
+
+    def count_beating(self, box):
+        return sum("animation" in str(getattr(item, "style_", "")) for item in list_widgets(box))
+
+    def test_line_never_goes_back(self):
+        """班次相鄰或同一分鐘時，折線不會往回畫，每個時刻都有一次跳動。"""
+        xs, ys = app.make_heartbeat_line([2, 300, 301, 301, 1438])
+        self.assertEqual(xs, sorted(xs))
+        self.assertEqual(ys.count(1), 4)
+        self.assertEqual(app.make_heartbeat_line([]), ([0, 1440], [0, 0]))
+
+    def test_daytime(self):
+        box, text = self.show(taiwan_time(MONDAY, 12, 0))
+        for expected in ("39 班", "101 班", "18 班", "每千人 2.8 班", "每千人 3.4 班", "每千人 1.3 班",
+                         "最晚 約 23:22", "大城鄉另有 1 班車缺少時刻", "不是即時資料", "2026-12-25"):
+            self.assertIn(expected, text)
+        self.assertEqual(self.count_beating(box), 3)
+        for word in ("瀕死", "快不行"):
+            self.assertNotIn(word, text)
+
+    def test_hearts_stop_after_last_bus(self):
+        """20:30 時竹塘的最晚一班（19:56）已過，另外兩鄉還有車。"""
+        box, text = self.show(taiwan_time(MONDAY, 20, 30))
+        self.assertEqual(self.count_beating(box), 2)
+        self.assertIn("明天 約 06:15", text)
+        box, _ = self.show(taiwan_time(MONDAY, 3, 0))
+        self.assertEqual(self.count_beating(box), 0)
+
+    def test_expired_does_not_beat(self):
+        box, text = self.show(taiwan_time(date(2027, 1, 25), 12, 0), expired=True)
+        self.assertEqual(self.count_beating(box), 0)
+        self.assertNotIn("還有車", text)
+
+    def test_holiday(self):
+        _, text = self.show(taiwan_time(date(2027, 1, 1), 12, 0))
+        self.assertIn("已扣除停駛", text)
+
+    def test_town_without_trips(self):
+        self.assertEqual(app.get_heart_status([], [], taiwan_time(MONDAY, 12, 0)), (False, "今天沒有班次"))
+        self.assertTrue(app.make_heartbeat_figure({"大城鄉": []}, 720).data)
+
+
 class AssetTest(unittest.TestCase):
     """檢查 LINE 斷線修正（B-02）的檔案有被 Solara 找到。"""
 

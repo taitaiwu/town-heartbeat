@@ -13,6 +13,8 @@
     find_buses(origin, home, now)    下一班車、末班車、狀態與缺少時刻的班次
     list_service_areas(day_type)     各鄉全天與入夜後的服務範圍
     list_map_stops()                 地圖上的站牌
+    list_town_trips(town, date)      某一天停靠某鄉的車次，用來畫心跳
+    count_untimed_trips(town, date)  某一天停靠某鄉、但沒有時刻的車次數
 """
 
 from datetime import datetime, timedelta, timezone
@@ -278,6 +280,68 @@ def has_suspension(service_date):
         [service_date],
     )
     return rows[0]["total"] >= MIN_SUSPENDED_ROUTES
+
+
+def list_town_trips(town, service_date):
+    """列出某個營運日停靠某鄉的車次，依時刻排序，已扣除停駛。
+
+    同一車次在同一鄉停很多站，只算一次，時刻用它在該鄉的第一站。
+    不分方向，所以也包含只經過該鄉、開往其他地方的車。
+    """
+    rows = run_query(
+        """
+        SELECT trip_id, sub_route_name, destination, stop_name,
+               departure_minutes, time_type
+        FROM stop_times
+        WHERE town = ?
+          AND CASE ?
+                WHEN 0 THEN mon
+                WHEN 1 THEN tue
+                WHEN 2 THEN wed
+                WHEN 3 THEN thu
+                WHEN 4 THEN fri
+                WHEN 5 THEN sat
+                WHEN 6 THEN sun
+              END
+          AND trip_id NOT IN (
+                SELECT trip_id FROM suspended_dates WHERE date = ?
+              )
+        QUALIFY row_number() OVER (
+                  PARTITION BY trip_id ORDER BY stop_sequence
+                ) = 1
+        ORDER BY departure_minutes, trip_id
+        """,
+        [town, service_date.weekday(), service_date],
+    )
+    for row in rows:
+        row["time"] = to_datetime(service_date, row["departure_minutes"])
+    return rows
+
+
+def count_untimed_trips(town, service_date):
+    """計算某個營運日停靠某鄉、但在該鄉完全沒有時刻的車次數。"""
+    rows = run_query(
+        """
+        SELECT count(DISTINCT trip_id) AS total
+        FROM missing_stops
+        WHERE town = ?
+          AND CASE ?
+                WHEN 0 THEN mon
+                WHEN 1 THEN tue
+                WHEN 2 THEN wed
+                WHEN 3 THEN thu
+                WHEN 4 THEN fri
+                WHEN 5 THEN sat
+                WHEN 6 THEN sun
+              END
+          AND trip_id NOT IN (SELECT trip_id FROM stop_times WHERE town = ?)
+          AND trip_id NOT IN (
+                SELECT trip_id FROM suspended_dates WHERE date = ?
+              )
+        """,
+        [town, service_date.weekday(), town, service_date],
+    )
+    return rows[0]["total"]
 
 
 def to_datetime(service_date, minutes):

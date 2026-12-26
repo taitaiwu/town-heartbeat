@@ -2,6 +2,7 @@
 你的家鄉，今晚幾點斷線？：彰化縣 26 個鄉鎮市的末班車 App。
 
 「今晚回家」（F-04、F-09）：選擇家鄉站與出發站，顯示即時到站、下一班車、末班車與倒數。
+「鄉鎮心跳」（F-05）：把三鄉今天的每一班車畫成一次心跳，並列比較。
 「服務範圍地圖」（F-10）：比較全天與入夜後，有多少土地在公車站牌附近，目前只有三鄉。
 末班車與倒數都依班表計算。即時到站只透過 live.get_live_data() 取得，這裡不直接呼叫 TDX。
 
@@ -10,6 +11,7 @@
 
 import json
 import math
+from datetime import timedelta
 from pathlib import Path
 
 import plotly.graph_objects as go
@@ -28,6 +30,7 @@ LIFF_ID = "2013395650-dV7cghZf"
 settings.assets.extra_locations = [str(Path(__file__).resolve().parent / "assets")]
 
 VIEW_HOME = "今晚回家"
+VIEW_HEART = "鄉鎮心跳"
 VIEW_MAP = "服務範圍地圖"
 
 TOWNS = [
@@ -88,6 +91,33 @@ MAP_LIMITS = """
 - **中途各站的時刻是推估值，** 接近 19:00 的班次可能前後有出入。
 - **沒有扣除國定假日停駛，** 也尚未納入幸福巴士。
 - **比例以官方面積計算。** 圖上沿海兩鄉的範圍比官方面積大，推測包含潮間帶或海域。
+"""
+
+# 「鄉鎮心跳」比較的三鄉與人口，來源：彰化縣政府主計處人口速報（2025 年 12 月底）
+POPULATIONS = {"大城鄉": 14146, "芳苑鄉": 29880, "竹塘鄉": 13918}
+
+# 心電圖上一次跳動的左右寬度上限（分鐘）。班次密集時會自動縮窄，避免重疊
+BEAT_WIDTH = 5
+HEART_COLOR = "#b5480b"
+REST_COLOR = "#8a8a8a"
+
+# 愛心的跳動動畫。使用者的裝置設定「減少動態效果」時不跳
+HEART_CSS = """
+@keyframes town-heartbeat {
+    0%, 40%, 100% { transform: scale(1); }
+    15% { transform: scale(1.25); }
+}
+.town-heart { font-size: 40px; line-height: 1.3; }
+@media (prefers-reduced-motion: reduce) {
+    .town-heart { animation: none !important; }
+}
+"""
+
+HEART_LIMITS = """
+- **班次多不代表方便。** 這裡計算所有停靠該鄉的車，不分方向，也不分停在哪個村。
+- **最晚一班不一定能載您回家。** 它可能不經過您的出發站，請到「今晚回家」查詢。
+- **時刻是車到該鄉第一站的時間，** 多數是推估值。
+- **尚未納入幸福巴士，** 實際的交通服務可能比圖上多。
 """
 
 # 鄉鎮界與服務範圍的圖形，伺服器啟動時讀一次
@@ -502,6 +532,166 @@ def ServiceMap():
     solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)
 
 
+def make_heartbeat_line(minutes):
+    """把各班車的時刻（當天第幾分鐘，已排序）轉成心電圖的折線座標。"""
+    times = sorted(set(minutes))  # 同一分鐘的班次畫在同一個位置
+    xs, ys = [0], [0]
+    for index, time in enumerate(times):
+        # 和前後班次各分一半的空間，相鄰的跳動才不會疊在一起
+        left = min(BEAT_WIDTH, time)  # 不畫到 0:00 之前
+        right = BEAT_WIDTH
+        if index > 0:
+            left = min(left, (time - times[index - 1]) / 2)
+        if index < len(times) - 1:
+            right = min(right, (times[index + 1] - time) / 2)
+        xs += [time - left, time, time + right / 2, time + right]
+        ys += [0, 1, -0.3, 0]
+    xs.append(max(24 * 60, xs[-1]))
+    ys.append(0)
+    return xs, ys
+
+
+def format_trip_time(trip):
+    """車次的時刻，推估值前面加上「約」。"""
+    prefix = "" if trip["time_type"] == "表訂" else "約 "
+    return prefix + trip["time"].strftime("%H:%M")
+
+
+def make_heartbeat_figure(trips_by_town, now_minutes):
+    """畫出各鄉 24 小時的心電圖，由上往下排列，共用同一個時間軸。"""
+    figure = go.Figure()
+    towns = list(trips_by_town)
+    end = 24 * 60  # 時間軸的終點，有過了午夜的班次時會往後延長
+    for index, town in enumerate(towns):
+        trips = trips_by_town[town]
+        base = (len(towns) - 1 - index) * 2  # 每一鄉往下移 2 格
+        minutes = [trip["departure_minutes"] for trip in trips]
+        xs, ys = make_heartbeat_line(minutes)
+        end = max(end, xs[-1])
+        figure.add_trace(
+            go.Scatter(
+                x=xs, y=[base + y for y in ys], mode="lines", name=town,
+                line={"color": HEART_COLOR, "width": 1.5}, hoverinfo="skip",
+            )
+        )
+        # 看不見的點，只用來在點選跳動時顯示班次
+        figure.add_trace(
+            go.Scatter(
+                x=minutes, y=[base + 1] * len(trips), mode="markers", name=town,
+                marker={"size": 14, "opacity": 0},
+                text=[f"{format_trip_time(trip)} {trip['sub_route_name']} 往{trip['destination']}" for trip in trips],
+                hovertemplate="%{text}<extra>" + town + "</extra>",
+            )
+        )
+        figure.add_annotation(
+            x=0, y=base + 1.35, text=f"<b>{town}</b>", showarrow=False, xanchor="left",
+            font={"size": 14, "color": "#222"},
+        )
+
+    top = len(towns) * 2 - 0.3
+    figure.add_shape(
+        type="line", x0=now_minutes, x1=now_minutes, y0=-0.5, y1=top,
+        line={"color": "#555", "width": 1, "dash": "dot"},
+    )
+    figure.add_annotation(
+        x=now_minutes, y=top, text="現在", showarrow=False, yanchor="bottom",
+        font={"size": 12, "color": "#555"},
+    )
+    hours = [0, 6, 12, 18, 24]
+    figure.update_xaxes(
+        tickvals=[hour * 60 for hour in hours], ticktext=[f"{hour}:00" for hour in hours],
+        gridcolor="#eee", zeroline=False, fixedrange=True, range=[0, end],
+    )
+    figure.update_yaxes(visible=False, fixedrange=True, range=[-0.5, top + 0.4])
+    figure.update_layout(
+        autosize=True, height=360, margin={"l": 16, "r": 20, "t": 0, "b": 30},
+        plot_bgcolor="white", dragmode=False, showlegend=False,
+    )
+    return figure
+
+
+def get_heart_status(trips, next_trips, now):
+    """依現在時間判斷心跳狀態，回傳（是否跳動, 說明文字）。"""
+    if not trips:
+        return False, "今天沒有班次"
+    if now < trips[0]["time"]:
+        return False, f"首班 {format_trip_time(trips[0])}"
+    if now <= trips[-1]["time"]:
+        return True, "還有車"
+    if next_trips:
+        return False, f"明天 {format_trip_time(next_trips[0])}"
+    return False, "今天已無車"
+
+
+@solara.component
+def TownHeart(town, trips, beating, status):
+    """一個鄉的愛心與數字。今天有幾班車，愛心每分鐘就跳幾下。"""
+    style = {"color": HEART_COLOR if beating else REST_COLOR}
+    if beating:
+        style["animation"] = f"town-heartbeat {60 / len(trips):.2f}s ease-in-out infinite"
+    rate = len(trips) / POPULATIONS[town] * 1000
+    with solara.Column(gap="0px", align="center", style={"flex": "1 1 0", "min-width": "0", "text-align": "center"}):
+        solara.Div(children=["♥"], classes=["town-heart"], style=style)
+        solara.Text(town, style={"font-weight": "bold"})
+        solara.Text(f"{len(trips)} 班", style={"font-size": "24px", "font-weight": "bold"})
+        solara.Text(f"每千人 {rate:.1f} 班")
+        if trips:
+            solara.Text(f"最晚 {format_trip_time(trips[-1])}")
+        if status:
+            solara.Text(status, style={"font-size": "14px"})
+
+
+@solara.component
+def TownHeartbeats(now, data_date, expired, on_refresh):
+    """鄉鎮心跳：並列三鄉今天的班次、每千人班次與最晚一班。"""
+    today = now.date()
+    now_minutes = now.hour * 60 + now.minute
+    trips_by_town = {town: timetable.list_town_trips(town, today) for town in POPULATIONS}
+
+    solara.Text("今天，每個鄉的心跳有多快？", style={"font-size": "20px", "font-weight": "bold"})
+    solara.Text(
+        f"{today.month}/{today.day}（{WEEKDAYS[today.weekday()]}）停靠各鄉的班次。"
+        "把一天縮成一分鐘：今天有幾班車，心就每分鐘跳幾下。"
+    )
+    if timetable.has_suspension(today):
+        solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
+
+    # 沒有要倒數，只借用它每分鐘更新一次「現在」；頁面關閉就停止
+    Countdown(
+        next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
+        event_refresh=lambda *_: on_refresh(),
+    )
+    solara.Style(HEART_CSS)
+    with solara.Div(style={"display": "flex", "gap": "8px"}):
+        for town, trips in trips_by_town.items():
+            next_trips = timetable.list_town_trips(town, today + timedelta(days=1))
+            beating, status = get_heart_status(trips, next_trips, now)
+            if expired:
+                # 班表過期後，不再判斷現在有沒有車
+                beating, status = False, ""
+            TownHeart(town, trips, beating, status)
+
+    figure = make_heartbeat_figure(trips_by_town, now_minutes)
+    # 寬度設 0 再撐到 100%，圖才不會把整個頁面撐寬，超出手機畫面
+    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
+        solara.FigurePlotly(figure, dependencies=[today, now_minutes])
+    solara.Text("每一次跳動是一班車，平的地方就是沒有車。同一分鐘的班次會疊在一起。點選跳動可以看路線。")
+
+    for town, trips in trips_by_town.items():
+        if trips:
+            last = trips[-1]
+            solara.Text(f"{town}最晚一班：{format_trip_time(last)}，{last['sub_route_name']} 往{last['destination']}")
+        untimed = timetable.count_untimed_trips(town, today)
+        if untimed:
+            solara.Text(f"{town}另有 {untimed} 班車缺少時刻，未計入。")
+
+    solara.Text(
+        f"依班表計算，不是即時資料｜班表日期：{data_date}｜"
+        "來源：交通部運輸資料流通服務平臺（TDX）公路客運班表、彰化縣政府主計處人口（2025 年 12 月底）"
+    )
+    solara.Markdown("### 心跳圖使用限制\n" + HEART_LIMITS)
+
+
 @solara.component
 def DataSource(data_date, expired):
     """班表的種類、來源與資料日期。"""
@@ -522,6 +712,9 @@ def Page():
     use_snapshot, set_use_snapshot = solara.use_state(False)
     # 數字加 1 就會重新執行 Page，用新的時間再算一次
     _, set_refresh_count = solara.use_state(0)
+
+    def refresh():
+        set_refresh_count(lambda count: count + 1)
 
     def choose_town(value):
         set_town(value)
@@ -545,9 +738,11 @@ def Page():
         solara.Text("查詢彰化縣 26 個鄉鎮市的回家末班車。")
         DataSource(data_date, expired)
 
-        solara.ToggleButtonsSingle(value=view, values=[VIEW_HOME, VIEW_MAP], on_value=set_view)
+        solara.ToggleButtonsSingle(value=view, values=[VIEW_HOME, VIEW_HEART, VIEW_MAP], on_value=set_view)
         if view == VIEW_MAP:
             ServiceMap()
+        elif view == VIEW_HEART:
+            TownHeartbeats(now, data_date, expired, on_refresh=refresh)
         else:
             solara.Select("1. 家鄉在哪個鄉鎮市？", values=TOWNS, value=town, on_value=choose_town)
             if town:
@@ -560,7 +755,7 @@ def Page():
                     timetable.find_buses(origin, home, now),
                     now,
                     expired,
-                    on_refresh=lambda: set_refresh_count(lambda count: count + 1),
+                    on_refresh=refresh,
                 )
 
             solara.Markdown("### 使用限制\n" + LIMITS)
