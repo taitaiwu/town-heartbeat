@@ -277,9 +277,15 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(list_trips(SUSPENDED_MONDAY), [("平日早班", 520), ("反方向", 1380)])
         self.assertEqual(list_trips(SATURDAY), [("假日班", 640), ("反方向", 1380)])
 
-    def test_untimed_trips(self):
-        self.assertEqual(timetable.count_untimed_trips("大城鄉", MONDAY), 1)
-        self.assertEqual(timetable.count_untimed_trips("大城鄉", SATURDAY), 0)
+    def test_town_counts(self):
+        """有時刻與缺少時刻的車次分開計算，並扣除停駛的班次。"""
+        def count(day):
+            rows = {row["town"]: row for row in timetable.list_town_counts(day)}
+            return rows["大城鄉"]["trip_count"], rows["大城鄉"]["untimed_count"]
+
+        self.assertEqual(count(MONDAY), (3, 1))
+        self.assertEqual(count(SUSPENDED_MONDAY), (2, 1))
+        self.assertEqual(count(SATURDAY), (2, 0))
 
     def test_expired(self):
         data_date = date(2026, 12, 25)
@@ -301,15 +307,18 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(scheduled["departure"], taiwan_time(date(2026, 12, 28), 17, 50))
 
     def test_town_trips_match_parquet(self):
-        """三鄉的班次數與直接查 Parquet 的結果相同，同一車次只算一次。"""
+        """26 個鄉鎮市的班次數與直接查 Parquet 的結果相同，同一車次只算一次。"""
         path = str(timetable.DATA_DIR / "stop_times.parquet")
         for column, day in (("mon", date(2026, 12, 28)), ("sat", date(2027, 1, 9))):
             with duckdb.connect() as connection:
                 rows = connection.execute(
                     f"SELECT town, count(DISTINCT trip_id) FROM read_parquet(?) WHERE {column} GROUP BY town", [path]
                 ).fetchall()
-            expected = dict(rows)
-            for town in ("大城鄉", "芳苑鄉", "竹塘鄉"):
+            expected = {town: count for town, count in rows if town}
+            self.assertEqual(len(expected), 26)
+            counts = {row["town"]: row["trip_count"] for row in timetable.list_town_counts(day)}
+            self.assertEqual(counts, expected)
+            for town in expected:
                 with self.subTest(town=town, day=day):
                     self.assertEqual(len(timetable.list_town_trips(town, day)), expected[town])
 
@@ -359,8 +368,8 @@ class RealDataTest(unittest.TestCase):
         for day_type in ("平日", "假日"):
             rows = timetable.list_service_areas(day_type)
             found = {(row["town"], row["period"]) for row in rows}
-            self.assertEqual(len(rows), 6)
-            self.assertEqual(len(found), 6)
+            self.assertEqual(len(rows), 52)
+            self.assertEqual(len(found), 52)
         self.assertEqual(timetable.list_service_areas("不存在"), [])
 
     def test_map_stops(self):

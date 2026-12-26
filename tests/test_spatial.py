@@ -9,6 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 
+import duckdb
 import geopandas as gpd
 from shapely.geometry import Point, box
 
@@ -41,15 +42,16 @@ def measure(points):
     return rows[0]
 
 
-def make_schedule(times, weekday="Wednesday"):
-    """建立一班車，站牌代碼依序為 S1、S2……。"""
-    stop_times = [
-        {"StopUID": f"S{index}", "StopSequence": index, "DepartureTime": text}
-        for index, text in enumerate(times, start=1)
-    ]
-    trip = {"ServiceDay": {"Wednesday": 0, "Sunday": 0}, "StopTimes": stop_times}
-    trip["ServiceDay"][weekday] = 1
-    return [{"Timetables": [trip]}]
+def make_timetable(rows, missing=()):
+    """建立小型班表。rows 是（站牌, 分鐘數, 週三有沒有車），missing 是（站牌, 起站時刻）。"""
+    connection = duckdb.connect()
+    connection.execute("CREATE TABLE stop_times (stop_uid VARCHAR, departure_minutes INTEGER, wed BOOLEAN)")
+    connection.execute("CREATE TABLE missing_stops (stop_uid VARCHAR, start_time VARCHAR, has_time BOOLEAN, wed BOOLEAN)")
+    for row in rows:
+        connection.execute("INSERT INTO stop_times VALUES (?, ?, ?)", list(row))
+    for stop, start_time in missing:
+        connection.execute("INSERT INTO missing_stops VALUES (?, ?, false, true)", [stop, start_time])
+    return connection
 
 
 class ServiceAreaTest(unittest.TestCase):
@@ -72,19 +74,32 @@ class ServiceAreaTest(unittest.TestCase):
 
 
 class ServedStopsTest(unittest.TestCase):
+    def find(self, start_minutes, rows, missing=()):
+        connection = make_timetable(rows, missing)
+        self.addCleanup(connection.close)
+        return build_spatial.find_served_stops(connection, "wed", start_minutes)
+
     def test_evening_starts_at_1900(self):
-        rows = make_schedule(["18:59", "19:00"])
-        served = build_spatial.find_served_stops(rows, "Wednesday", 19 * 60)
-        self.assertEqual(served, {"S2"})
+        self.assertEqual(self.find(19 * 60, [("S1", 1139, True), ("S2", 1140, True)]), {"S2"})
 
     def test_after_midnight_counts_as_evening(self):
-        rows = make_schedule(["23:50", "00:10", "00:20"])
-        served = build_spatial.find_served_stops(rows, "Wednesday", 19 * 60)
-        self.assertEqual(served, {"S1", "S2", "S3"})
+        self.assertEqual(self.find(19 * 60, [("S1", 1450, True)]), {"S1"})
 
     def test_other_weekday_is_ignored(self):
-        rows = make_schedule(["08:00"], weekday="Sunday")
-        self.assertEqual(build_spatial.find_served_stops(rows, "Wednesday", 0), set())
+        self.assertEqual(self.find(0, [("S1", 480, False)]), set())
+
+    def test_missing_times(self):
+        """缺少時刻的站：全天都算有車，入夜後只算確定 19:00 以後才發車的。"""
+        missing = [("S1", "18:30"), ("S2", "19:00"), ("S3", None)]
+        self.assertEqual(self.find(0, [], missing), {"S1", "S2", "S3"})
+        self.assertEqual(self.find(19 * 60, [], missing), {"S2"})
+
+
+class OfficialAreaTest(unittest.TestCase):
+    def test_total_matches_the_report(self):
+        """26 個鄉鎮市的面積加總，要等於人口速報的全縣面積 1,074.40。"""
+        self.assertEqual(len(build_spatial.OFFICIAL_KM2), 26)
+        self.assertAlmostEqual(sum(build_spatial.OFFICIAL_KM2.values()), 1074.40, delta=0.1)
 
 
 if __name__ == "__main__":

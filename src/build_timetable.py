@@ -39,8 +39,6 @@ OUTPUT_DIR = PROJECT_DIR / "data" / "timetable"
 BOUNDARY_FILE = RAW_DIR / "town_boundary" / "TOWN_MOI_1140318.shp"
 
 COUNTY = "彰化縣"
-# 服務範圍地圖（build_spatial.py）目前只做三鄉；班表是全縣 26 個鄉鎮市
-TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
 
 # 同名站牌相距超過這個距離，就當成不同地方。
 # 同一站的去程、回程站牌可能相距一公里多，所以不能設得太小

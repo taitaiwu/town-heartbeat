@@ -276,8 +276,18 @@ class MapTest(unittest.TestCase):
                     figure = app.make_map(day_type, period)
                     self.assertTrue(figure.data[0].x)
                     towns = "".join(item.text for item in figure.layout.annotations)
-                    for town in app.MAP_TOWNS:
-                        self.assertIn(town, towns)
+                    for town in app.TOWNS:
+                        self.assertIn(town[:-1], towns)
+
+    def test_every_town_can_be_enlarged(self):
+        for town in app.TOWNS:
+            with self.subTest(town=town):
+                figure = app.make_map("平日", "全天", town)
+                self.assertEqual([item.text for item in figure.layout.annotations], [f"<b>{town}</b>"])
+                lon, lat = app.get_town_center(town)
+                left, right = figure.layout.xaxis.range
+                bottom, top = figure.layout.yaxis.range
+                self.assertTrue(left < lon < right and bottom < lat < top)
 
     def test_evening_has_fewer_stops(self):
         for day_type in app.DAY_TYPES:
@@ -298,7 +308,9 @@ class MapTest(unittest.TestCase):
 
     def test_area_table(self):
         table = app.make_area_table(timetable.list_service_areas("平日"))
-        self.assertIn("| 大城鄉 | 14.0%（8.9 km²） | 4.9%（3.1 km²） |", table)
+        self.assertEqual(len(table.splitlines()), 2 + 26)
+        # 入夜後比例最低的排第一
+        self.assertEqual(table.splitlines()[2], "| 大城鄉 | 15.2%（9.7 km²） | 4.9%（3.1 km²） |")
 
 
 class HeartbeatTest(unittest.TestCase):
@@ -333,9 +345,47 @@ class HeartbeatTest(unittest.TestCase):
         """20:30 時竹塘的最晚一班（19:56）已過，另外兩鄉還有車。"""
         box, text = self.show(taiwan_time(MONDAY, 20, 30))
         self.assertEqual(self.count_beating(box), 2)
-        self.assertIn("明天 約 06:15", text)
+        self.assertIn("明天 約 06:15", text)  # 竹塘沒有缺少時刻的班次
         box, _ = self.show(taiwan_time(MONDAY, 3, 0))
         self.assertEqual(self.count_beating(box), 0)
+
+    def test_population_matches_the_report(self):
+        """26 個鄉鎮市的人口加總，要等於人口速報的全縣總計。"""
+        self.assertEqual(set(app.POPULATIONS), set(app.TOWNS))
+        self.assertEqual(sum(app.POPULATIONS.values()), 1210206)
+
+    def test_heart_is_never_too_fast(self):
+        """愛心每秒不超過 3 下，避免閃爍。"""
+        for day in (MONDAY, date(2027, 1, 8), date(2027, 1, 9), date(2027, 1, 10)):
+            for row in timetable.list_town_counts(day):
+                beats = app.get_rate(row["town"], row["trip_count"]) * app.BEATS_PER_RATE
+                self.assertLess(beats, 180, row)
+
+    def test_missing_times_may_still_have_buses(self):
+        """福興有很晚但缺少時刻的 6290，最晚一班過後不能說沒有車。"""
+        now = taiwan_time(MONDAY, 23, 0)
+        trips = timetable.list_town_trips("福興鄉", MONDAY)
+        self.assertEqual(app.get_heart_status(trips, trips, now, untimed_count=28), (False, "可能還有車"))
+
+    def test_ranking(self):
+        counts = {row["town"]: row for row in timetable.list_town_counts(MONDAY)}
+        for metric, first in ((app.METRIC_COUNT, "彰化市"), (app.METRIC_RATE, "芬園鄉")):
+            bars = app.make_ranking_figure(counts, metric, ["大城鄉"]).data[0]
+            self.assertEqual(len(bars.y), 26)
+            self.assertEqual(bars.y[-1], first)
+            self.assertEqual(bars.marker.color.count(app.HEART_COLOR), 1)
+
+    def test_choose_other_towns(self):
+        box, _ = self.show(taiwan_time(MONDAY, 12, 0))
+        menu = next(item for item in list_widgets(box) if "最多 3 個" in str(getattr(item, "label", "")))
+        menu.v_model = ["大城鄉", "芳苑鄉", "竹塘鄉", "福興鄉"]
+        text = get_text(box)
+        self.assertIn("福興鄉最晚一班", text)
+        self.assertIn("福興鄉另有 28 班車缺少時刻", text)
+        self.assertNotIn("大城鄉最晚一班", text)
+        menu = next(item for item in list_widgets(box) if "最多 3 個" in str(getattr(item, "label", "")))
+        menu.v_model = []
+        self.assertIn("請至少選擇一個鄉鎮市", get_text(box))
 
     def test_expired_does_not_beat(self):
         box, text = self.show(taiwan_time(date(2027, 1, 25), 12, 0), expired=True)

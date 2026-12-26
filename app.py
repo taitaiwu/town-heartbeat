@@ -2,8 +2,8 @@
 你的家鄉，今晚幾點斷線？：彰化縣 26 個鄉鎮市的末班車 App。
 
 「今晚回家」（F-04、F-09）：選擇家鄉站與出發站，顯示即時到站、下一班車、末班車與倒數。
-「鄉鎮心跳」（F-05）：把三鄉今天的每一班車畫成一次心跳，並列比較。
-「服務範圍地圖」（F-10）：比較全天與入夜後，有多少土地在公車站牌附近，目前只有三鄉。
+「鄉鎮心跳」（F-05、F-11）：比較各鄉鎮市今天的班次，每一班車畫成一次心跳。
+「服務範圍地圖」（F-10）：比較全天與入夜後，有多少土地在公車站牌附近。
 末班車與倒數都依班表計算。即時到站只透過 live.get_live_data() 取得，這裡不直接呼叫 TDX。
 
 執行方式（Windows）：py -3.13 -m solara run app.py --no-open
@@ -39,8 +39,6 @@ TOWNS = [
     "埔心鄉", "埔鹽鄉", "大城鄉", "芳苑鄉", "竹塘鄉", "社頭鄉", "二水鄉", "田尾鄉",
     "埤頭鄉", "溪州鄉",
 ]
-# 服務範圍地圖目前只分析這三鄉
-MAP_TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
 WEEKDAYS = "一二三四五六日"
 
 # 業者電話，2026-12-25 與 12-26 查詢。
@@ -77,29 +75,45 @@ LIMITS = """
 DAY_TYPES = ["平日", "假日"]
 PERIODS = ["全天", "入夜後"]
 
-# 鄉名在地圖上的位置（經度、緯度），選在界線內沒有站牌的地方，避免蓋住站牌
-TOWN_LABELS = {
-    "大城鄉": (120.275, 23.882),
-    "芳苑鄉": (120.354, 24.021),
-    "竹塘鄉": (120.427, 23.844),
-}
+# 地圖選單的第一個選項：顯示全部 26 個鄉鎮市
+WHOLE_COUNTY = "全縣"
 
 MAP_LIMITS = """
 - **500 公尺是直線距離，** 不是實際步行路線。
 - **比例是土地面積，不是人口。** 有些沒被涵蓋的土地可能沒有人住。
+- **部分站牌缺少時刻，** 全天算有車；入夜後只計入確定 19:00 以後才發車的班次，可能低估。
 - **「有車」只表示有班次停靠，** 其中少數班次只能上車或只能下車。
 - **中途各站的時刻是推估值，** 接近 19:00 的班次可能前後有出入。
 - **沒有扣除國定假日停駛，** 也尚未納入幸福巴士。
-- **比例以官方面積計算。** 圖上沿海兩鄉的範圍比官方面積大，推測包含潮間帶或海域。
+- **比例以官方面積計算。** 圖上沿海鄉鎮的範圍比官方面積大，推測包含潮間帶或海域。
 """
 
-# 「鄉鎮心跳」比較的三鄉與人口，來源：彰化縣政府主計處人口速報（2025 年 12 月底）
-POPULATIONS = {"大城鄉": 14146, "芳苑鄉": 29880, "竹塘鄉": 13918}
+# 各鄉鎮市人口，來源：彰化縣政府主計處人口速報（2025 年 12 月底）
+POPULATIONS = {
+    "彰化市": 220487, "員林市": 122148, "鹿港鎮": 82212, "和美鎮": 86635, "北斗鎮": 33099,
+    "溪湖鎮": 52832, "田中鎮": 38273, "二林鎮": 46419, "線西鄉": 16014, "伸港鄉": 38146,
+    "福興鄉": 44284, "秀水鄉": 37356, "花壇鄉": 42816, "芬園鄉": 21334, "大村鄉": 38919,
+    "埔鹽鄉": 30041, "埔心鄉": 33082, "永靖鄉": 34177, "社頭鄉": 40272, "二水鄉": 13220,
+    "田尾鄉": 25251, "埤頭鄉": 27997, "芳苑鄉": 29880, "大城鄉": 14146, "竹塘鄉": 13918,
+    "溪州鄉": 27248,
+}
+
+# 「鄉鎮心跳」一開始比較的鄉鎮，最多同時比較 3 個，手機才放得下
+DEFAULT_HEART_TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
+MAX_HEART_TOWNS = 3
+
+# 每千人每有 1 班車，愛心每分鐘跳幾下。
+# 不直接用班次數，因為彰化市一天五百多班，愛心會快到變成閃爍
+BEATS_PER_RATE = 15
+
+METRIC_RATE = "每千人班次"
+METRIC_COUNT = "班次數"
 
 # 心電圖上一次跳動的左右寬度上限（分鐘）。班次密集時會自動縮窄，避免重疊
 BEAT_WIDTH = 5
 HEART_COLOR = "#b5480b"
 REST_COLOR = "#8a8a8a"
+BAR_COLOR = "#c4c4c4"
 
 # 愛心的跳動動畫。使用者的裝置設定「減少動態效果」時不跳
 HEART_CSS = """
@@ -114,9 +128,10 @@ HEART_CSS = """
 """
 
 HEART_LIMITS = """
-- **班次多不代表方便。** 這裡計算所有停靠該鄉的車，不分方向，也不分停在哪個村。
+- **班次多不代表方便。** 這裡計算所有停靠該鄉鎮市的車，不分方向，也不分停在哪個村里。
+- **每千人班次會受人口影響。** 人口少的鄉鎮只要有幾條路線經過，數字就可能偏高。
 - **最晚一班不一定能載您回家。** 它可能不經過您的出發站，請到「今晚回家」查詢。
-- **時刻是車到該鄉第一站的時間，** 多數是推估值。
+- **時刻是車到該鄉鎮市第一站的時間，** 多數是推估值。
 - **尚未納入幸福巴士，** 實際的交通服務可能比圖上多。
 """
 
@@ -440,8 +455,16 @@ def add_service_layer(figure, day_type, period):
     )
 
 
-def add_town_layer(figure):
-    """畫出三鄉的界線與名稱。"""
+def get_town_center(town):
+    """鄉鎮市名稱在地圖上的位置：站牌的平均位置，避免沿海鄉鎮的名稱落在海上。"""
+    stops = [stop for stop in MAP_STOPS if stop["town"] == town]
+    lon = sum(stop["lon"] for stop in stops) / len(stops)
+    lat = sum(stop["lat"] for stop in stops) / len(stops)
+    return lon, lat
+
+
+def add_town_layer(figure, focus):
+    """畫出鄉鎮市的界線與名稱。看全縣時名稱省略最後的鄉、鎮、市，避免太擠。"""
     for feature in MAP_FEATURES:
         if feature["properties"]["layer"] != "鄉鎮界":
             continue
@@ -453,31 +476,48 @@ def add_town_layer(figure):
                 hoverinfo="skip", showlegend=False,
             )
         )
-        lon, lat = TOWN_LABELS[town]
+        if focus not in (WHOLE_COUNTY, town):
+            continue
+        lon, lat = get_town_center(town)
+        name = town[:-1] if focus == WHOLE_COUNTY else town
         figure.add_annotation(
-            x=lon, y=lat, text=f"<b>{town}</b>", showarrow=False, font={"size": 14, "color": "#222"},
+            x=lon, y=lat, text=f"<b>{name}</b>", showarrow=False, font={"size": 12, "color": "#222"},
+            bgcolor="rgba(255, 255, 255, 0.7)", borderpad=1,
         )
 
 
-def add_stop_layer(figure, stops, name, color):
+def get_town_bounds(town):
+    """某個鄉鎮市的經緯度範圍，用來放大地圖。"""
+    for feature in MAP_FEATURES:
+        info = feature["properties"]
+        if info["layer"] == "鄉鎮界" and info["town"] == town:
+            lons, lats = get_outline(feature["geometry"])
+            lons = [lon for lon in lons if lon is not None]
+            lats = [lat for lat in lats if lat is not None]
+            return [min(lons), max(lons)], [min(lats), max(lats)]
+    raise ValueError(f"地圖中沒有 {town}")
+
+
+def add_stop_layer(figure, stops, name, color, size):
     """畫出一組站牌，點選時顯示站名。"""
     figure.add_trace(
         go.Scatter(
             x=[stop["lon"] for stop in stops], y=[stop["lat"] for stop in stops],
             text=[stop["stop_name"] for stop in stops], mode="markers", name=name,
-            marker={"color": color, "size": 6}, hovertemplate="%{text}<extra>" + name + "</extra>",
+            marker={"color": color, "size": size}, hovertemplate="%{text}<extra>" + name + "</extra>",
         )
     )
 
 
-def make_map(day_type, period):
-    """畫出某種日型、某個時段的服務範圍地圖。"""
+def make_map(day_type, period, focus=WHOLE_COUNTY):
+    """畫出某種日型、某個時段的服務範圍地圖。focus 是全縣或要放大的鄉鎮市。"""
     column = day_type + period
     figure = go.Figure()
     add_service_layer(figure, day_type, period)
-    add_town_layer(figure)
-    add_stop_layer(figure, [stop for stop in MAP_STOPS if not stop[column]], "沒有車的站牌", "#b0b0b0")
-    add_stop_layer(figure, [stop for stop in MAP_STOPS if stop[column]], "有車的站牌", "#b5480b")
+    size = 2.5 if focus == WHOLE_COUNTY else 6
+    add_stop_layer(figure, [stop for stop in MAP_STOPS if not stop[column]], "沒有車的站牌", "#a0a0a0", size)
+    add_stop_layer(figure, [stop for stop in MAP_STOPS if stop[column]], "有車的站牌", "#b5480b", size)
+    add_town_layer(figure, focus)
 
     # 在這個緯度，經度 1 度比緯度 1 度短，要調整比例，圓才不會變成橢圓
     middle_lat = sum(stop["lat"] for stop in MAP_STOPS) / len(MAP_STOPS)
@@ -488,16 +528,21 @@ def make_map(day_type, period):
         plot_bgcolor="white",
         # 關閉拖曳，手機上滑過地圖時才能繼續捲動頁面
         dragmode=False,
-        legend={"orientation": "h", "x": 0, "y": 0, "yanchor": "top"},
+        legend={"orientation": "h", "x": 0, "y": 0, "yanchor": "top", "itemsizing": "constant"},
     )
+    if focus != WHOLE_COUNTY:
+        lon_range, lat_range = get_town_bounds(focus)
+        figure.update_xaxes(range=lon_range)
+        figure.update_yaxes(range=lat_range)
     return figure
 
 
 def make_area_table(rows):
-    """把各鄉全天與入夜後的比例排成 Markdown 表格。"""
+    """把各鄉鎮市全天與入夜後的比例排成 Markdown 表格，入夜後比例低的排前面。"""
     areas = {(row["town"], row["period"]): row for row in rows}
-    lines = ["| 鄉 | 全天 | 入夜後 |", "|---|---:|---:|"]
-    for town in MAP_TOWNS:
+    towns = sorted({row["town"] for row in rows}, key=lambda town: areas[(town, PERIODS[1])]["covered_ratio"])
+    lines = ["| 鄉鎮市 | 全天 | 入夜後 |", "|---|---:|---:|"]
+    for town in towns:
         cells = []
         for period in PERIODS:
             row = areas[(town, period)]
@@ -508,25 +553,26 @@ def make_area_table(rows):
 
 @solara.component
 def ServiceMap():
-    """服務範圍地圖：切換日型與時段，並列出各鄉的比例。"""
+    """服務範圍地圖：切換鄉鎮市、日型與時段，並列出各鄉鎮市的比例。"""
+    focus, set_focus = solara.use_state(WHOLE_COUNTY)
     day_type, set_day_type = solara.use_state(DAY_TYPES[0])
     period, set_period = solara.use_state(PERIODS[0])
     rows = timetable.list_service_areas(day_type)
-    figure = solara.use_memo(lambda: make_map(day_type, period), [day_type, period])
+    figure = solara.use_memo(lambda: make_map(day_type, period, focus), [day_type, period, focus])
 
     solara.Text("入夜後，還有多少土地在公車站附近？", style={"font-size": "20px", "font-weight": "bold"})
-    solara.Text("目前只分析大城、芳苑、竹塘三鄉，其他鄉鎮市尚未納入。")
     solara.Text("橘色是有車停靠的站牌周圍 500 公尺。入夜後指 19:00 以後。")
+    solara.Select("顯示範圍", values=[WHOLE_COUNTY] + TOWNS, value=focus, on_value=set_focus)
     solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
     solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
     # 寬度設 0 再撐到 100%，地圖才不會把整個頁面撐寬，超出手機畫面
     with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
-        solara.FigurePlotly(figure, dependencies=[day_type, period])
+        solara.FigurePlotly(figure, dependencies=[day_type, period, focus])
 
-    solara.Markdown(f"**{day_type}服務範圍占全鄉面積的比例**\n\n" + make_area_table(rows))
+    solara.Markdown(f"**{day_type}服務範圍占各鄉鎮市面積的比例**（入夜後比例低的排前面）\n\n" + make_area_table(rows))
     solara.Text(
         f"依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
-        "來源：交通部運輸資料流通服務平臺（TDX）公路客運班表、內政部鄉鎮市區界線（1140318）、"
+        "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、內政部鄉鎮市區界線（1140318）、"
         "彰化縣政府主計處面積（2025 年 12 月）"
     )
     solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)
@@ -610,7 +656,50 @@ def make_heartbeat_figure(trips_by_town, now_minutes):
     return figure
 
 
-def get_heart_status(trips, next_trips, now):
+def get_rate(town, trip_count):
+    """每千人班次。"""
+    return trip_count / POPULATIONS[town] * 1000
+
+
+def make_ranking_figure(counts, metric, selected):
+    """畫出 26 個鄉鎮市的長條圖，由多到少排列，正在比較的鄉鎮市用橘色。"""
+    values = {}
+    for town in TOWNS:
+        trip_count = counts[town]["trip_count"]
+        values[town] = get_rate(town, trip_count) if metric == METRIC_RATE else trip_count
+    towns = sorted(TOWNS, key=lambda town: values[town])  # Plotly 由下往上畫，所以由少到多
+    labels = [f"{values[town]:.1f}" if metric == METRIC_RATE else str(values[town]) for town in towns]
+    hovers = []
+    for town in towns:
+        text = f"{town}：{counts[town]['trip_count']} 班，每千人 {get_rate(town, counts[town]['trip_count']):.1f} 班"
+        if counts[town]["untimed_count"]:
+            text += f"<br>另有 {counts[town]['untimed_count']} 班缺少時刻，未計入"
+        hovers.append(text)
+    figure = go.Figure(
+        go.Bar(
+            x=[values[town] for town in towns], y=towns, orientation="h",
+            text=labels, textposition="outside", cliponaxis=False,
+            textfont={"color": "#222"}, hovertext=hovers, hoverinfo="text",
+            marker={"color": [HEART_COLOR if town in selected else BAR_COLOR for town in towns]},
+        )
+    )
+    figure.update_xaxes(visible=False, fixedrange=True)
+    figure.update_yaxes(fixedrange=True, tickfont={"size": 13, "color": "#222"}, dtick=1)
+    figure.update_layout(
+        autosize=True, height=620, bargap=0.35, margin={"l": 60, "r": 36, "t": 0, "b": 0},
+        plot_bgcolor="white", dragmode=False, showlegend=False,
+    )
+    return figure
+
+
+def describe_untimed(counts):
+    """列出有班次缺少時刻的鄉鎮市，班次多的排前面；都沒有時回傳空字串。"""
+    rows = [row for row in counts.values() if row["untimed_count"]]
+    rows.sort(key=lambda row: -row["untimed_count"])
+    return "、".join(f"{row['town']} {row['untimed_count']} 班" for row in rows)
+
+
+def get_heart_status(trips, next_trips, now, untimed_count=0):
     """依現在時間判斷心跳狀態，回傳（是否跳動, 說明文字）。"""
     if not trips:
         return False, "今天沒有班次"
@@ -618,6 +707,9 @@ def get_heart_status(trips, next_trips, now):
         return False, f"首班 {format_trip_time(trips[0])}"
     if now <= trips[-1]["time"]:
         return True, "還有車"
+    if untimed_count:
+        # 缺少時刻的班次可能更晚，不能說已經沒有車
+        return False, "可能還有車"
     if next_trips:
         return False, f"明天 {format_trip_time(next_trips[0])}"
     return False, "今天已無車"
@@ -625,11 +717,11 @@ def get_heart_status(trips, next_trips, now):
 
 @solara.component
 def TownHeart(town, trips, beating, status):
-    """一個鄉的愛心與數字。今天有幾班車，愛心每分鐘就跳幾下。"""
+    """一個鄉鎮市的愛心與數字。每千人班次越多，愛心跳得越快。"""
+    rate = get_rate(town, len(trips))
     style = {"color": HEART_COLOR if beating else REST_COLOR}
     if beating:
-        style["animation"] = f"town-heartbeat {60 / len(trips):.2f}s ease-in-out infinite"
-    rate = len(trips) / POPULATIONS[town] * 1000
+        style["animation"] = f"town-heartbeat {60 / (rate * BEATS_PER_RATE):.2f}s ease-in-out infinite"
     with solara.Column(gap="0px", align="center", style={"flex": "1 1 0", "min-width": "0", "text-align": "center"}):
         solara.Div(children=["♥"], classes=["town-heart"], style=style)
         solara.Text(town, style={"font-weight": "bold"})
@@ -642,16 +734,67 @@ def TownHeart(town, trips, beating, status):
 
 
 @solara.component
-def TownHeartbeats(now, data_date, expired, on_refresh):
-    """鄉鎮心跳：並列三鄉今天的班次、每千人班次與最晚一班。"""
+def HeartComparison(trips_by_town, counts, now, expired):
+    """並列選定鄉鎮市的愛心、心電圖與最晚一班。"""
     today = now.date()
     now_minutes = now.hour * 60 + now.minute
-    trips_by_town = {town: timetable.list_town_trips(town, today) for town in POPULATIONS}
+    with solara.Div(style={"display": "flex", "gap": "8px"}):
+        for town, trips in trips_by_town.items():
+            next_trips = timetable.list_town_trips(town, today + timedelta(days=1))
+            beating, status = get_heart_status(trips, next_trips, now, counts[town]["untimed_count"])
+            if expired:
+                # 班表過期後，不再判斷現在有沒有車
+                beating, status = False, ""
+            TownHeart(town, trips, beating, status)
 
-    solara.Text("今天，每個鄉的心跳有多快？", style={"font-size": "20px", "font-weight": "bold"})
+    figure = make_heartbeat_figure(trips_by_town, now_minutes)
+    # 寬度設 0 再撐到 100%，圖才不會把整個頁面撐寬，超出手機畫面
+    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
+        solara.FigurePlotly(figure, dependencies=[today, now_minutes, list(trips_by_town)])
+    solara.Text("每一次跳動是一班車，平的地方就是沒有車。同一分鐘的班次會疊在一起。點選跳動可以看路線。")
+
+    for town, trips in trips_by_town.items():
+        if trips:
+            last = trips[-1]
+            solara.Text(f"{town}最晚一班：{format_trip_time(last)}，{last['sub_route_name']} 往{last['destination']}")
+        untimed = counts[town]["untimed_count"]
+        if untimed:
+            solara.Text(f"{town}另有 {untimed} 班車缺少時刻，未計入；實際最晚一班可能更晚。")
+
+
+@solara.component
+def TownRanking(counts, metric, on_metric, selected, today):
+    """26 個鄉鎮市的班次長條圖。"""
+    solara.Text("全縣 26 個鄉鎮市比較", style={"font-size": "20px", "font-weight": "bold"})
+    solara.ToggleButtonsSingle(value=metric, values=[METRIC_RATE, METRIC_COUNT], on_value=on_metric)
+    figure = make_ranking_figure(counts, metric, selected)
+    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
+        solara.FigurePlotly(figure, dependencies=[today, metric, selected])
+    solara.Text("橘色是上面正在比較的鄉鎮市。")
+    untimed = describe_untimed(counts)
+    if untimed:
+        solara.Text(f"有些班次缺少時刻，沒有計入，實際班次可能更多：{untimed}。")
+
+
+@solara.component
+def TownHeartbeats(now, data_date, expired, on_refresh):
+    """鄉鎮心跳：比較選定鄉鎮市的班次，並列出全縣 26 個鄉鎮市的長條圖。"""
+    towns, set_towns = solara.use_state(DEFAULT_HEART_TOWNS)
+    metric, set_metric = solara.use_state(METRIC_RATE)
+    today = now.date()
+    trips_by_town = {town: timetable.list_town_trips(town, today) for town in towns}
+    # 沒有任何班次的鄉鎮市不會出現在查詢結果，要補上 0
+    counts = {town: {"town": town, "trip_count": 0, "untimed_count": 0} for town in TOWNS}
+    counts.update({row["town"]: row for row in timetable.list_town_counts(today)})
+
+    def choose_towns(values):
+        # 超過上限時，保留最後選的幾個
+        set_towns(values[-MAX_HEART_TOWNS:])
+
+    solara.Text("今天，每個鄉鎮市的心跳有多快？", style={"font-size": "20px", "font-weight": "bold"})
     solara.Text(
-        f"{today.month}/{today.day}（{WEEKDAYS[today.weekday()]}）停靠各鄉的班次。"
-        "把一天縮成一分鐘：今天有幾班車，心就每分鐘跳幾下。"
+        f"{today.month}/{today.day}（{WEEKDAYS[today.weekday()]}）停靠各鄉鎮市的班次。"
+        "依人口換算，每千人的班次越多，心跳得越快。"
     )
     if timetable.has_suspension(today):
         solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
@@ -662,32 +805,19 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
         event_refresh=lambda *_: on_refresh(),
     )
     solara.Style(HEART_CSS)
-    with solara.Div(style={"display": "flex", "gap": "8px"}):
-        for town, trips in trips_by_town.items():
-            next_trips = timetable.list_town_trips(town, today + timedelta(days=1))
-            beating, status = get_heart_status(trips, next_trips, now)
-            if expired:
-                # 班表過期後，不再判斷現在有沒有車
-                beating, status = False, ""
-            TownHeart(town, trips, beating, status)
-
-    figure = make_heartbeat_figure(trips_by_town, now_minutes)
-    # 寬度設 0 再撐到 100%，圖才不會把整個頁面撐寬，超出手機畫面
-    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
-        solara.FigurePlotly(figure, dependencies=[today, now_minutes])
-    solara.Text("每一次跳動是一班車，平的地方就是沒有車。同一分鐘的班次會疊在一起。點選跳動可以看路線。")
-
-    for town, trips in trips_by_town.items():
-        if trips:
-            last = trips[-1]
-            solara.Text(f"{town}最晚一班：{format_trip_time(last)}，{last['sub_route_name']} 往{last['destination']}")
-        untimed = timetable.count_untimed_trips(town, today)
-        if untimed:
-            solara.Text(f"{town}另有 {untimed} 班車缺少時刻，未計入。")
+    solara.SelectMultiple(
+        f"選擇要比較的鄉鎮市（最多 {MAX_HEART_TOWNS} 個）", values=towns, all_values=TOWNS, on_value=choose_towns,
+    )
+    if towns:
+        HeartComparison(trips_by_town, counts, now, expired)
+    else:
+        solara.Info("請至少選擇一個鄉鎮市。")
+    TownRanking(counts, metric, set_metric, towns, today)
 
     solara.Text(
         f"依班表計算，不是即時資料｜班表日期：{data_date}｜"
-        "來源：交通部運輸資料流通服務平臺（TDX）公路客運班表、彰化縣政府主計處人口（2025 年 12 月底）"
+        "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、"
+        "彰化縣政府主計處人口（2025 年 12 月底）"
     )
     solara.Markdown("### 心跳圖使用限制\n" + HEART_LIMITS)
 
