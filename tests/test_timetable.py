@@ -352,5 +352,22 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(timetable.get_taiwan_now().utcoffset(), timedelta(hours=8))
 
 
+class DirectRouteTest(unittest.TestCase):
+    """檢查直達路線，用來對應即時資料。"""
+
+    def test_direction_matters(self):
+        go = timetable.list_direct_routes("二林轉運站", "西港")
+        back = timetable.list_direct_routes("西港", "二林轉運站")
+        self.assertTrue(go and back)
+        self.assertFalse({row["sub_route_uid"] for row in go} & {row["sub_route_uid"] for row in back})
+
+    def test_includes_routes_without_times(self):
+        names = {row["sub_route_name"] for row in timetable.list_direct_routes("鹿港乘車處", "頂見口")}
+        self.assertIn("6902", names)
+
+    def test_unknown_stop(self):
+        self.assertEqual(timetable.list_direct_routes("不存在", "西港"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

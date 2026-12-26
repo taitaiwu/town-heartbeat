@@ -1,9 +1,9 @@
 """
 你的家鄉，今晚幾點斷線？：彰化縣 26 個鄉鎮市的末班車 App。
 
-「今晚回家」（F-04）：選擇家鄉站與出發站，顯示下一班車、末班車與倒數。
+「今晚回家」（F-04、F-09）：選擇家鄉站與出發站，顯示即時到站、下一班車、末班車與倒數。
 「服務範圍地圖」（F-10）：比較全天與入夜後，有多少土地在公車站牌附近，目前只有三鄉。
-結果都依班表計算，不是即時動態，也不會呼叫 TDX。
+末班車與倒數都依班表計算。即時到站只透過 live.get_live_data() 取得，這裡不直接呼叫 TDX。
 
 執行方式（Windows）：py -3.13 -m solara run app.py --no-open
 """
@@ -14,8 +14,10 @@ from pathlib import Path
 
 import plotly.graph_objects as go
 import solara
+import solara.lab
 from solara.server import settings
 
+import live
 import timetable
 
 # LINE MINI App 開發版（Developing）的 LIFF ID。它會出現在網址裡，不是金鑰。
@@ -57,7 +59,8 @@ CITY_LIVE_URL = "https://chbus.chcg.gov.tw/driving-map"
 LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&lan=C"
 
 LIMITS = """
-- **依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。
+- **末班車與倒數依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。
+- **即時到站只有部分路線，** 目前是經過大城、芳苑、竹塘的 12 條公路客運。沒有資料不代表沒有車。
 - **推估時刻可能不準。** 業者通常只公告起站的發車時刻，中途各站是推估值，請提早到站等車。
 - **部分班次缺少時刻。** TDX 有些班次只給前幾站的時刻，查到相關路線時會顯示提醒。
 - **國定假日班次可能不同。** 停駛資料只到 2027 年 1 月 3 日，之後的假日不會出現提醒。
@@ -239,6 +242,86 @@ def ContactLinks(buses):
             variant="outlined",
             attributes={"target": "_blank", "rel": "noopener"},  # 開新分頁
         )
+
+
+def format_arrival(item, now, is_snapshot):
+    """把一條路線的即時狀態寫成文字。now 是用來計算還要幾分鐘的時間。"""
+    if item["arrival"] is None:
+        # 其他路線可能還有車，要寫明只指這一條
+        if item["status"] == "末班車已過":
+            return "這條路線的末班車已過"
+        # 保險用：狀態是「正常」，卻沒有預估時間
+        return "沒有預估時間" if item["status"] == "正常" else item["status"]
+    minutes = math.floor((item["arrival"] - now).total_seconds() / 60)
+    clock = item["arrival"].astimezone(timetable.TAIWAN_TIME).strftime("%H:%M")
+    if minutes < -1:
+        return f"預估 {clock} 到站，時間已過"
+    prefix = "當時" if is_snapshot else ""
+    if minutes < 1:
+        return f"{prefix}即將到站（約 {clock}）"
+    return f"{prefix}約 {minutes} 分鐘後到站（約 {clock}）"
+
+
+@solara.component
+def LivePanel(data, routes, now):
+    """顯示即時到站。data 是 live.get_live_data() 的結果，routes 是查詢範圍內的直達路線。"""
+    kind, fetched_at = data["kind"], data["fetched_at"]
+    if kind == live.KIND_NONE:
+        solara.Text("目前沒有即時資料，請參考下方的班表。")
+        if data["message"]:
+            solara.Text(f"原因：{data['message']}")
+        return
+
+    solara.Text(f"資料種類：{kind}｜資料時間：{fetched_at:%Y-%m-%d %H:%M}", style={"font-weight": "bold"})
+    is_snapshot = kind == live.KIND_SNAPSHOT
+    if is_snapshot:
+        solara.Warning("這是先前錄下的快照，不是現在的公車位置，請勿用來搭車。")
+    if data["message"]:
+        solara.Warning(f"無法更新即時資料：{data['message']}")
+
+    # 快照要用錄製當時的時間計算，否則每一班都會變成已過站
+    reference = fetched_at if is_snapshot else now
+    for item in live.find_arrivals(data["rows"], routes):
+        solara.Text(
+            f"{item['sub_route_name']}（{item['operator']}）：{format_arrival(item, reference, is_snapshot)}"
+        )
+    solara.Text("每條路線只顯示最近的一班。沒有資料不代表沒有車，末班車請看下方的班表。")
+    solara.Text("來源：交通部運輸資料流通服務平臺（TDX）公路客運預估到站")
+
+
+@solara.component
+def LiveSection(routes, now, use_snapshot, on_use_snapshot):
+    """即時到站區塊。在背景取得資料，等候時不會卡住畫面。now 改變時會重新取得。"""
+    task = solara.lab.use_task(
+        lambda: live.get_live_data(use_snapshot),
+        dependencies=[now, use_snapshot],
+        raise_error=False,
+    )
+    # 更新時先保留上一次的結果，畫面才不會每分鐘閃一下
+    data = task.value or task.latest
+
+    with solara.Column(gap="4px", style={"padding": "12px 16px", "border": "2px solid #1976d2", "border-radius": "8px"}):
+        solara.Text("即時到站：車多久會到您的出發站", style={"font-weight": "bold"})
+        if task.error:
+            solara.Text("即時資料發生錯誤，請參考下方的班表。")
+        elif data is None:
+            solara.Text("正在取得即時資料…")
+        else:
+            LivePanel(data, routes, now)
+        if live.is_live_enabled():
+            solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
+
+
+@solara.component
+def LiveArrivals(origin, home, now, use_snapshot, on_use_snapshot):
+    """挑出有即時資料的直達路線。都不在查詢範圍內時不連網，節省 TDX 額度。"""
+    routes = timetable.list_direct_routes(origin, home)
+    covered = [route for route in routes if live.is_covered(route["sub_route_uid"])]
+    others = sorted({route["sub_route_name"] for route in routes} - {route["sub_route_name"] for route in covered})
+    if covered:
+        LiveSection(covered, now, use_snapshot, on_use_snapshot)
+    if others:
+        solara.Text(f"尚未納入即時到站的路線：{'、'.join(others)}。可用下方的「官方即時動態」查詢。")
 
 
 @solara.component
@@ -436,6 +519,7 @@ def Page():
     home, set_home = solara.use_state(None)
     origin, set_origin = solara.use_state(None)
     view, set_view = solara.use_state(VIEW_HOME)
+    use_snapshot, set_use_snapshot = solara.use_state(False)
     # 數字加 1 就會重新執行 Page，用新的時間再算一次
     _, set_refresh_count = solara.use_state(0)
 
@@ -471,6 +555,7 @@ def Page():
             if home:
                 StopSelect("3. 從哪一站出發？", timetable.list_origin_stops(home), origin, set_origin)
             if origin:
+                LiveArrivals(origin, home, now, use_snapshot, set_use_snapshot)
                 BusResult(
                     timetable.find_buses(origin, home, now),
                     now,

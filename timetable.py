@@ -9,6 +9,7 @@
     is_expired(data_date, today)     班表是否過期
     list_home_stops(town)            某個鄉鎮市可以下車的站牌
     list_origin_stops(home)          有車直達家鄉站的出發站
+    list_direct_routes(origin, home) 兩站之間的直達路線，用來對應即時資料
     find_buses(origin, home, now)    下一班車、末班車、狀態與缺少時刻的班次
     list_service_areas(day_type)     各鄉全天與入夜後的服務範圍
     list_map_stops()                 地圖上的站牌
@@ -183,6 +184,45 @@ def list_missing_origins(home):
 def list_origin_stops(home):
     """列出有車直達家鄉站的出發站，包含缺少時刻的班次。"""
     return sorted(set(list_timed_origins(home)) | set(list_missing_origins(home)))
+
+
+def list_direct_routes(origin, home):
+    """列出兩站之間的直達路線與出發站代碼，不分行駛日，包含缺少時刻的班次。
+
+    trip_id 第一個「-」之前的部分，就是即時資料的 SubRouteUID（2026-12-26 實測）。
+    同名站可能有好幾個代碼，因此同一條路線可能有多列。
+    """
+    return run_query(
+        """
+        SELECT split_part(origin.trip_id, '-', 1) AS sub_route_uid,
+               origin.sub_route_name,
+               origin.operator,
+               origin.stop_uid
+        FROM stop_times AS origin
+        JOIN stop_times AS home
+          ON origin.trip_id = home.trip_id
+         AND origin.stop_sequence < home.stop_sequence
+        WHERE origin.stop_name = ?
+          AND home.stop_name = ?
+          AND origin.boarding <> '只可下車'
+          AND home.boarding <> '只可上車'
+        UNION
+        SELECT split_part(origin.trip_id, '-', 1),
+               origin.sub_route_name,
+               origin.operator,
+               origin.stop_uid
+        FROM missing_stops AS origin
+        JOIN missing_stops AS home
+          ON origin.trip_id = home.trip_id
+         AND origin.stop_sequence < home.stop_sequence
+        WHERE origin.stop_name = ?
+          AND home.stop_name = ?
+          AND origin.boarding <> '只可下車'
+          AND home.boarding <> '只可上車'
+        ORDER BY sub_route_name, sub_route_uid, stop_uid
+        """,
+        [origin, home, origin, home],
+    )
 
 
 def list_missing_trips(origin, home, service_date):

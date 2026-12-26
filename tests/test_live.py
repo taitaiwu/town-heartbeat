@@ -274,5 +274,49 @@ class RequestTest(LiveTestCase):
         self.assertEqual(set(live.ROUTE_IDS), expected)
 
 
+def make_row(sub_route, stop, status=0, seconds=None, sent="2026-12-26T14:00:00+08:00"):
+    """組成一筆 N1 資料。"""
+    return {"SubRouteUID": sub_route, "StopUID": stop, "StopStatus": status,
+            "EstimateTime": seconds, "SrcTransTime": sent}
+
+
+def make_route(sub_route, name, stop):
+    return {"sub_route_uid": sub_route, "sub_route_name": name, "operator": "員林客運", "stop_uid": stop}
+
+
+class ArrivalTest(unittest.TestCase):
+    """檢查從即時資料挑出各路線的到站時間。"""
+
+    def test_arrival_is_counted_from_source_time(self):
+        items = live.find_arrivals([make_row("THB671001", "S1", 0, 480)], [make_route("THB671001", "6710", "S1")])
+        self.assertEqual(items[0]["arrival"], datetime(2026, 12, 26, 14, 8, tzinfo=timetable.TAIWAN_TIME))
+
+    def test_order_and_status(self):
+        rows = [make_row("A1", "S1", 3), make_row("B1", "S1", 0, 900), make_row("C1", "S1", 0, 60)]
+        routes = [make_route(uid, uid[0], "S1") for uid in ("D1", "A1", "B1", "C1")]
+        items = live.find_arrivals(rows, routes)
+        self.assertEqual([item["sub_route_name"] for item in items], ["C", "B", "A", "D"])
+        self.assertEqual([item["status"] for item in items[2:]], ["末班車已過", live.STATUS_UNKNOWN])
+
+    def test_other_direction_and_stop_are_ignored(self):
+        """反方向或其他站的車不能當成到出發站的車。"""
+        rows = [make_row("THB671002", "S1", 0, 60), make_row("THB671001", "S2", 0, 60)]
+        items = live.find_arrivals(rows, [make_route("THB671001", "6710", "S1")])
+        self.assertIsNone(items[0]["arrival"])
+
+    def test_same_route_keeps_the_nearest_bus(self):
+        rows = [make_row("A1", "S1", 0, 900), make_row("A1", "S2", 0, 60)]
+        items = live.find_arrivals(rows, [make_route("A1", "A", "S1"), make_route("A1", "A", "S2")])
+        self.assertEqual([item["arrival"].minute for item in items], [1])
+
+    def test_broken_time_does_not_crash(self):
+        rows = [make_row("A1", "S1", 0, 60, sent=None)]
+        self.assertIsNone(live.find_arrivals(rows, [make_route("A1", "A", "S1")])[0]["arrival"])
+
+    def test_covered_routes(self):
+        self.assertTrue(live.is_covered("THB6738A1"))
+        self.assertFalse(live.is_covered("THB629001"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,14 +7,16 @@
 這裡的預期結果也要跟著改。
 """
 
+import time
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 import solara
 from solara.server import settings
 
 import app
+import live
 import timetable
 
 MONDAY = date(2026, 12, 28)
@@ -125,6 +127,97 @@ class BusResultTest(unittest.TestCase):
         ended, _ = self.show(origin, home, taiwan_time(MONDAY, 23, 59))
         self.assertIn("查得到的班次都已開走", ended)
         self.assertNotIn("今晚已無車", ended)
+
+
+class LivePanelTest(unittest.TestCase):
+    """檢查即時到站的顯示。資料都是假的，不會連網。"""
+
+    NOW = taiwan_time(MONDAY, 12, 0)
+
+    def make_data(self, kind, message="", minutes=8):
+        """準備一筆「幾分鐘後到二林轉運站」的資料。"""
+        self.routes = [
+            route for route in timetable.list_direct_routes("二林轉運站", "西港")
+            if live.is_covered(route["sub_route_uid"])
+        ]
+        row = {"SubRouteUID": self.routes[0]["sub_route_uid"], "StopUID": self.routes[0]["stop_uid"],
+               "StopStatus": 0, "EstimateTime": minutes * 60 + 5, "SrcTransTime": self.NOW.isoformat()}
+        return live.make_result(kind, [row], self.NOW, message)
+
+    def show(self, data, now):
+        box, rc = solara.render(app.LivePanel(data, self.routes, now), handle_error=False)
+        self.addCleanup(rc.close)
+        return get_text(box)
+
+    def test_live(self):
+        text = self.show(self.make_data(live.KIND_LIVE), self.NOW)
+        for expected in ("資料種類：即時", "2026-12-28 12:00", "約 8 分鐘後到站（約 12:08）",
+                         "交通部運輸資料流通服務平臺（TDX）", "不代表沒有車"):
+            self.assertIn(expected, text)
+        self.assertNotIn("快照", text)
+
+    def test_snapshot_uses_its_own_time_and_is_labelled(self):
+        text = self.show(self.make_data(live.KIND_SNAPSHOT), self.NOW + timedelta(days=3))
+        self.assertIn("資料種類：快照", text)
+        self.assertIn("請勿用來搭車", text)
+        self.assertIn("當時約 8 分鐘後到站", text)
+        self.assertNotIn("資料種類：即時", text)
+
+    def test_last_success_shows_reason_and_passed_time(self):
+        data = self.make_data(live.KIND_LAST_SUCCESS, "TDX 呼叫次數過多（HTTP 429）")
+        text = self.show(data, self.NOW + timedelta(minutes=20))
+        for expected in ("最近一次成功的資料", "HTTP 429", "時間已過"):
+            self.assertIn(expected, text)
+
+    def test_nothing_available(self):
+        self.make_data(live.KIND_LIVE)
+        text = self.show(live.make_result(live.KIND_NONE, [], None, "沒有快照檔"), self.NOW)
+        self.assertIn("目前沒有即時資料", text)
+        self.assertIn("沒有快照檔", text)
+
+
+class LiveArrivalsTest(unittest.TestCase):
+    """檢查什麼時候會取得即時資料。"""
+
+    def show(self, origin, home, answer):
+        self.calls = []
+
+        def fake_get(use_snapshot=False):
+            self.calls.append(use_snapshot)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        patcher = patch.object(live, "get_live_data", fake_get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        element = app.LiveArrivals(origin, home, taiwan_time(MONDAY, 12, 0), False, lambda value: None)
+        box, rc = solara.render(element, handle_error=False)
+        self.addCleanup(rc.close)
+        return box
+
+    def wait_for(self, box, expected):
+        """資料在背景取得，最多等 5 秒。"""
+        for _ in range(100):
+            if expected in get_text(box):
+                return
+            time.sleep(0.05)
+        self.fail(f"沒有出現：{expected}\n{get_text(box)}")
+
+    def test_covered_route_loads_once(self):
+        box = self.show("二林轉運站", "西港", live.make_result(live.KIND_NONE, [], None, "測試訊息"))
+        self.wait_for(box, "測試訊息")
+        self.assertEqual(self.calls, [False])
+
+    def test_uncovered_route_does_not_load(self):
+        box = self.show("鹿港乘車處", "頂見口", None)
+        self.assertIn("尚未納入即時到站的路線", get_text(box))
+        time.sleep(0.2)
+        self.assertEqual(self.calls, [])
+
+    def test_unexpected_error_does_not_break_the_page(self):
+        box = self.show("二林轉運站", "西港", RuntimeError("測試錯誤"))
+        self.wait_for(box, "即時資料發生錯誤")
 
 
 class HelperTest(unittest.TestCase):

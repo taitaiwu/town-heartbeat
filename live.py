@@ -1,6 +1,7 @@
 """查詢 TDX 公路客運預估到站（N1），管理全站共用的快取與快照模式。
 
 App 只能透過 get_live_data() 取得即時資料，不要在其他地方呼叫 TDX。
+取得的資料列用 find_arrivals() 挑出某個出發站的到站時間。
 這裡沒有背景輪詢：有頁面呼叫 get_live_data()，而且快取過期時，才會連網。
 
 環境變數：
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from timetable import get_taiwan_now
@@ -42,12 +43,18 @@ ROUTE_IDS = [
     "THB6713", "THB6714", "THB6736", "THB6737", "THB6738", "THB6743",
 ]
 
-# 欄位名稱依 TDX 規格檔。實測後再刪掉用不到的欄位
-LIVE_COLUMNS = (
-    "PlateNumb,StopUID,StopName,RouteUID,RouteName,SubRouteUID,Direction,"
-    "EstimateTime,ScheduledTime,StopCountDown,StopSequence,StopStatus,"
-    "NextBusTime,IsLastBus,Estimates,DataTime,SrcTransTime,UpdateTime"
-)
+# 只取回頁面用得到的欄位（2026-12-26 實測後刪減）
+LIVE_COLUMNS = "SubRouteUID,StopUID,EstimateTime,StopStatus,SrcTransTime"
+
+# StopStatus 的意思，依 TDX 規格檔
+STOP_STATUS = {
+    0: "正常",
+    1: "尚未發車",
+    2: "交管不停靠",
+    3: "末班車已過",
+    4: "今日未營運",
+}
+STATUS_UNKNOWN = "沒有資料"
 
 # 規格檔寫 $top 預設為 30，因此要明確指定。筆數達到上限時視為不完整
 MAX_ROWS = 10000
@@ -260,3 +267,55 @@ def get_live_data(use_snapshot=False):
     if use_snapshot or not is_live_enabled():
         return dict(_snapshot)
     return _cache.get()
+
+
+def is_covered(sub_route_uid):
+    """這條路線是否在即時資料的查詢範圍內。例如 THB6738A1 屬於 THB6738。"""
+    return any(sub_route_uid.startswith(route_id) for route_id in ROUTE_IDS)
+
+
+def get_arrival_time(row):
+    """算出預估到站的時刻，沒有預估時回傳 None。
+
+    EstimateTime 是從業者送出資料（SrcTransTime）起算的秒數。
+    換成時刻後，就不必再扣掉資料在路上花的時間。
+    """
+    if row.get("EstimateTime") is None:
+        return None
+    try:
+        sent_at = datetime.fromisoformat(row["SrcTransTime"])
+        return sent_at + timedelta(seconds=row["EstimateTime"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def find_arrivals(rows, routes):
+    """從即時資料挑出各路線到出發站的狀態，快到站的排前面。
+
+    rows 是 get_live_data() 的資料列，routes 是 timetable.list_direct_routes() 的結果。
+    回傳的每個 dict：sub_route_name、operator、status、arrival（沒有預估時是 None）。
+    """
+    live_rows = {(row.get("SubRouteUID"), row.get("StopUID")): row for row in rows}
+    found = {}
+    for route in routes:
+        row = live_rows.get((route["sub_route_uid"], route["stop_uid"]), {})
+        item = {
+            "sub_route_name": route["sub_route_name"],
+            "operator": route["operator"],
+            "status": STOP_STATUS.get(row.get("StopStatus"), STATUS_UNKNOWN),
+            "arrival": get_arrival_time(row),
+        }
+        # 同一條路線可能對到好幾個同名站，只留最有用的一筆
+        old = found.get(route["sub_route_name"])
+        if old is None or sort_key(item) < sort_key(old):
+            found[route["sub_route_name"]] = item
+    return sorted(found.values(), key=sort_key)
+
+
+def sort_key(item):
+    """排序用：有預估時刻的依時刻排，其次是有狀態的，沒有資料的放最後。"""
+    if item["arrival"] is not None:
+        return (0, item["arrival"].timestamp(), item["sub_route_name"])
+    if item["status"] != STATUS_UNKNOWN:
+        return (1, 0, item["sub_route_name"])
+    return (2, 0, item["sub_route_name"])
