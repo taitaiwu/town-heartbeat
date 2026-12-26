@@ -267,6 +267,7 @@ def probe(count, dataset="n1"):
         print(f"  已存成 {path.name}")
         paths.append(path)
     show_files(paths)
+    return paths
 
 
 def show_plan():
