@@ -39,6 +39,10 @@ def get_text(box):
     return "\n".join(item for item in list_widgets(box) if isinstance(item, str))
 
 
+def click_button(box, label):
+    next(item for item in list_widgets(box) if getattr(item, "children", None) == [label]).click()
+
+
 def get_countdown(box):
     return next(item for item in list_widgets(box) if hasattr(item, "last_ms"))
 
@@ -491,6 +495,71 @@ class HeartbeatTest(unittest.TestCase):
         self.assertTrue(app.make_heartbeat_figure({"大城鄉": []}, 720).data)
 
 
+class ProfileTest(unittest.TestCase):
+    """檢查鄉鎮病歷。"""
+
+    def show(self, now=taiwan_time(MONDAY, 12, 0), town=None, expired=False):
+        self.found = []
+        element = app.TownProfile(
+            now, date(2026, 12, 25), expired, town, on_find_bus=self.found.append, on_refresh=lambda: None
+        )
+        box, rc = solara.render(element, handle_error=False)
+        self.addCleanup(rc.close)
+        return box, get_text(box)
+
+    def choose(self, box, label, value):
+        next(item for item in list_widgets(box) if getattr(item, "label", None) == label).v_model = value
+        return get_text(box)
+
+    def test_default_town(self):
+        box, text = self.show()
+        for expected in ("大城鄉　52.0 歲", "14,146 人，5 年瘦了 12.2%", "57 人", "238 人", "4.2 人", "−28.7%",
+                         "39 班", "全縣第 14 名（由多到少）", "4.9%", "西港派出所", "5 年前是 5 所",
+                         "對照：員林市 44.0 歲", "全縣並列第 1 名（由少到多）", "消防分隊", "不是即時資料"):
+            self.assertIn(expected, text)
+        click_button(box, "查大城鄉的今晚末班車")
+        self.assertEqual(self.found, ["大城鄉"])
+
+    def test_every_town_can_be_shown(self):
+        box, _ = self.show()
+        for town in app.TOWNS:
+            with self.subTest(town=town):
+                text = self.choose(box, "選擇鄉鎮市", town)
+                self.assertIn(f"{town}　", text)
+                # 沒有資料的鄉鎮不能寫派出所的駐守情形
+                self.assertEqual("不駐警" in text, town in app.POLICE_NOTES)
+                self.assertEqual("民靖" in text, town == "竹塘鄉")
+
+    def test_population_growth_and_no_compare(self):
+        box, text = self.show(town="大村鄉")
+        self.assertIn("5 年胖了 1.2%", text)
+        self.assertNotIn("對照：", self.choose(box, "和誰對照？", app.NO_COMPARE))
+        # 和自己對照時，只顯示一欄
+        self.assertNotIn("對照：", self.choose(box, "和誰對照？", "大村鄉"))
+
+    def test_fire_stations_are_not_ranked(self):
+        rows = {row[0]: row for rows in app.PROFILE_SECTIONS.values() for row in rows}
+        self.assertIsNone(rows["消防分隊"][2])
+
+    def test_rank_with_ties(self):
+        values = {"甲": {"n": 3}, "乙": {"n": 3}, "丙": {"n": 1}}
+        self.assertEqual(app.describe_rank(values, "甲", "n", "由多到少", True), "全縣並列第 1 名（由多到少）")
+        self.assertEqual(app.describe_rank(values, "丙", "n", "由多到少", True), "全縣第 3 名（由多到少）")
+        self.assertEqual(app.describe_rank(values, "丙", "n", "由少到多", False), "全縣第 1 名（由少到多）")
+
+    def test_heart_stops_when_expired(self):
+        def is_beating(box):
+            return any("animation" in str(getattr(item, "style_", "")) for item in list_widgets(box))
+
+        self.assertTrue(is_beating(self.show()[0]))
+        self.assertFalse(is_beating(self.show(taiwan_time(MONDAY, 3, 0))[0]))
+        self.assertFalse(is_beating(self.show(expired=True)[0]))
+
+    def test_population_is_the_same_in_both_pages(self):
+        """心跳頁用主計處人口，病歷用戶政司人口，兩者要相同。"""
+        self.assertEqual({town: row["population"] for town, row in app.PROFILES.items()}, app.POPULATIONS)
+
+
 class AssetTest(unittest.TestCase):
     """檢查 LINE 斷線修正（B-02）的檔案有被 Solara 找到。"""
 
@@ -528,6 +597,16 @@ class PageTest(unittest.TestCase):
         # 改選別的鄉，舊的結果要清掉
         self.choose(box, "1. 家鄉在哪個鄉鎮市？", "竹塘鄉")
         self.assertNotIn("18:26（推估）", get_text(box))
+
+    def test_profile_leads_to_last_bus(self):
+        """從鄉鎮病歷按下按鈕，會切到今晚回家並選好鄉鎮市。"""
+        box = self.show_page(taiwan_time(MONDAY, 12, 0))
+        toggle = next(item for item in list_widgets(box) if type(item).__name__ == "BtnToggle")
+        toggle.v_model = app.VIEW_PROFILE
+        self.assertIn("大城鄉　52.0 歲", get_text(box))
+        click_button(box, "查大城鄉的今晚末班車")
+        labels = [getattr(item, "label", None) for item in list_widgets(box)]
+        self.assertIn("2. 在哪一站下車？", labels)
 
     def test_source_and_expired_notice(self):
         fresh = get_text(self.show_page(taiwan_time(date(2027, 1, 24), 12, 0)))
