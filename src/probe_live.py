@@ -1,4 +1,4 @@
-"""實測 TDX 公路客運預估到站（N1），記錄筆數、傳輸量與欄位內容。
+"""實測 TDX 公路客運的預估到站（N1）與車輛位置（A1），記錄筆數、傳輸量與欄位內容。
 
 這支程式只能手動執行，App 不會用到它。每次執行前要先取得使用者同意。
 
@@ -6,6 +6,7 @@
     python src/probe_live.py                只顯示計畫，不連網
     python src/probe_live.py run 2          呼叫 TDX 2 次，中間間隔 65 秒
     python src/probe_live.py run 1          呼叫 TDX 1 次（備用）
+    python src/probe_live.py run 2 a1       改查車輛位置，次數一樣可以是 1 或 2
     python src/probe_live.py show 檔案...   重新整理已存的檔案，不連網
 
 每次呼叫的原始回應會先存到 data/raw/，檔名含時間，不會覆蓋舊檔。
@@ -33,6 +34,7 @@ from download_timetable import (
 )
 
 LIVE_PATH = "EstimatedTimeOfArrival/InterCity"
+VEHICLE_PATH = "RealTimeByFrequency/InterCity"
 
 # 欄位名稱依 TDX 公車 API 規格檔（2026-12-26 查閱）
 LIVE_COLUMNS = (
@@ -40,6 +42,18 @@ LIVE_COLUMNS = (
     "EstimateTime,ScheduledTime,StopCountDown,StopSequence,StopStatus,"
     "NextBusTime,IsLastBus,Estimates,DataTime,SrcTransTime,UpdateTime"
 )
+
+# 欄位名稱依 TDX 公車 API 規格檔（2026-12-27 查閱）
+VEHICLE_COLUMNS = (
+    "PlateNumb,RouteUID,SubRouteUID,Direction,BusPosition,Speed,Azimuth,"
+    "DutyStatus,BusStatus,GPSTime,SrcTransTime,UpdateTime"
+)
+
+# 每種資料的路徑、欄位與存檔名稱
+DATASETS = {
+    "n1": (LIVE_PATH, LIVE_COLUMNS, "live_n1"),
+    "a1": (VEHICLE_PATH, VEHICLE_COLUMNS, "live_a1"),
+}
 
 # 比預定的 60 秒快取稍長，用來觀察資料多久更新一次
 SECONDS_BETWEEN_PROBES = 65
@@ -94,25 +108,26 @@ def build_filter(route_ids):
     return " or ".join(f"RouteUID eq '{route_id}'" for route_id in route_ids)
 
 
-def save_response(rows, size, row_filter, requested_at):
+def save_response(rows, size, row_filter, requested_at, dataset="n1"):
     """存下原始回應。0 筆也是實測結果，所以一樣存檔。"""
+    path, _, file_prefix = DATASETS[dataset]
     content = {
-        "source": "TDX " + LIVE_PATH,
+        "source": "TDX " + path,
         "filter": row_filter,
         "requested_at": requested_at.isoformat(timespec="seconds"),
         "transfer_bytes": size,
         "rows": rows,
     }
-    file_name = f"live_n1_{requested_at:%Y%m%d_%H%M%S}.json"
+    file_name = f"{file_prefix}_{requested_at:%Y%m%d_%H%M%S}.json"
     target = RAW_DIR / file_name
     target.write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
     return target
 
 
-def print_columns(rows):
+def print_columns(rows, columns=LIVE_COLUMNS):
     """列出每個欄位有值的筆數與一個範例。"""
     print("欄位（有值筆數／範例）：")
-    for name in LIVE_COLUMNS.split(","):
+    for name in columns.split(","):
         values = [row[name] for row in rows if row.get(name) is not None]
         example = json.dumps(values[0], ensure_ascii=False) if values else "無"
         print(f"  {name}：{len(values)}／{example[:120]}")
@@ -144,6 +159,27 @@ def print_stop_match(rows):
         print(f"  {town}：{found[town]}／{total[town]}")
 
 
+def print_vehicles(rows, requested_at):
+    """列出車輛的狀態分布，以及每輛車的位置與回報時間，用來檢查 App 的篩選條件。"""
+    for name in ("DutyStatus", "BusStatus", "Direction"):
+        counts = Counter(row.get(name) for row in rows)
+        print(f"{name}：{'、'.join(f'{value}={count}' for value, count in counts.items())}")
+    print(f"車牌數：{len({row.get('PlateNumb') for row in rows})}")
+    print("每輛車（距離呼叫時間幾秒前回報）：")
+    for row in rows:
+        gps_time = row.get("GPSTime")
+        age = "無"
+        if gps_time:
+            age = round((requested_at - datetime.fromisoformat(gps_time)).total_seconds())
+        position = row.get("BusPosition") or {}
+        print(
+            f"  {row.get('PlateNumb')} {row.get('SubRouteUID')}　{age} 秒前　"
+            f"({position.get('PositionLat')}, {position.get('PositionLon')})　"
+            f"速度 {row.get('Speed')}　方位 {row.get('Azimuth')}　"
+            f"勤務 {row.get('DutyStatus')}　行車 {row.get('BusStatus')}"
+        )
+
+
 def print_summary(path):
     """整理一個已存的檔案。"""
     content = json.loads(path.read_text(encoding="utf-8"))
@@ -159,6 +195,10 @@ def print_summary(path):
     times = [row["UpdateTime"] for row in rows if row.get("UpdateTime")]
     if times:
         print(f"UpdateTime：{min(times)} 至 {max(times)}")
+    if content["source"].endswith(VEHICLE_PATH):
+        print_vehicles(rows, datetime.fromisoformat(content["requested_at"]))
+        print_columns(rows, VEHICLE_COLUMNS)
+        return
     print_routes(rows, get_route_ids())
     print_stop_match(rows)
     print_columns(rows)
@@ -169,6 +209,18 @@ def index_rows(path):
     rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
     names = ("PlateNumb", "SubRouteUID", "Direction", "StopUID", "StopSequence")
     return {tuple(row.get(name) for name in names): row for row in rows}
+
+
+def print_moves(first_path, second_path):
+    """比較兩次車輛位置，看有幾輛車移動了。"""
+    first, second = [
+        {row["PlateNumb"]: row for row in json.loads(path.read_text(encoding="utf-8"))["rows"]}
+        for path in (first_path, second_path)
+    ]
+    both = first.keys() & second.keys()
+    moved = [plate for plate in both if first[plate]["BusPosition"] != second[plate]["BusPosition"]]
+    print("\n===== 兩次比較 =====")
+    print(f"兩次都有的車：{len(both)}，位置改變：{len(moved)}")
 
 
 def print_changes(first_path, second_path):
@@ -189,11 +241,15 @@ def show_files(paths):
     for path in paths:
         print_summary(path)
     if len(paths) == 2:
-        print_changes(paths[0], paths[1])
+        if all(path.name.startswith("live_a1") for path in paths):
+            print_moves(paths[0], paths[1])
+        else:
+            print_changes(paths[0], paths[1])
 
 
-def probe(count):
+def probe(count, dataset="n1"):
     """依序呼叫 TDX，每次都先存檔，全部完成後才整理。"""
+    api_path, columns, _ = DATASETS[dataset]
     row_filter = build_filter(get_route_ids())
     load_env_file()
     token = get_token()
@@ -202,12 +258,12 @@ def probe(count):
         if index > 0:
             print(f"等待 {SECONDS_BETWEEN_PROBES} 秒…", flush=True)
             time.sleep(SECONDS_BETWEEN_PROBES)
-        print(f"第 {index + 1} 次：{LIVE_PATH}", flush=True)
+        print(f"第 {index + 1} 次：{api_path}", flush=True)
         requested_at = datetime.now(TAIWAN_TIME)
-        rows, size = call_tdx(token, LIVE_PATH, LIVE_COLUMNS, row_filter)
+        rows, size = call_tdx(token, api_path, columns, row_filter)
         if not isinstance(rows, list):
             raise DownloadError(f"回傳格式不是清單：{str(rows)[:300]}")
-        path = save_response(rows, size, row_filter, requested_at)
+        path = save_response(rows, size, row_filter, requested_at, dataset)
         print(f"  已存成 {path.name}")
         paths.append(path)
     show_files(paths)
@@ -225,6 +281,8 @@ def main():
     try:
         if arguments in (["run", "1"], ["run", "2"]):
             probe(int(arguments[1]))
+        elif arguments in (["run", "1", "a1"], ["run", "2", "a1"]):
+            probe(int(arguments[1]), "a1")
         elif len(arguments) >= 2 and arguments[0] == "show":
             show_files([Path(item) for item in arguments[1:]])
         else:

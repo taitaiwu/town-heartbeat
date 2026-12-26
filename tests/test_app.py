@@ -300,7 +300,8 @@ class MapTest(unittest.TestCase):
         self.assertEqual(lats, [0, 0, 1, 0, None] * 2)
 
     def test_source_is_shown(self):
-        box, rc = solara.render(app.ServiceMap(), handle_error=False)
+        element = app.ServiceMap(taiwan_time(MONDAY, 12, 0), False, lambda value: None, on_refresh=lambda: None)
+        box, rc = solara.render(element, handle_error=False)
         self.addCleanup(rc.close)
         text = get_text(box)
         self.assertIn("不是即時資料", text)
@@ -311,6 +312,95 @@ class MapTest(unittest.TestCase):
         self.assertEqual(len(table.splitlines()), 2 + 26)
         # 入夜後比例最低的排第一
         self.assertEqual(table.splitlines()[2], "| 大城鄉 | 15.2%（9.7 km²） | 4.9%（3.1 km²） |")
+
+
+class BusLayerTest(unittest.TestCase):
+    """檢查地圖上的公車光標。資料都是假的，不會連網。"""
+
+    NOW = taiwan_time(MONDAY, 12, 0)
+
+    def make_row(self, plate, lon, lat, azimuth=45, speed=30, sub_route="THB671001"):
+        return {"PlateNumb": plate, "SubRouteUID": sub_route, "Speed": speed, "Azimuth": azimuth,
+                "BusPosition": {"PositionLon": lon, "PositionLat": lat},
+                "DutyStatus": 1, "BusStatus": 0, "GPSTime": self.NOW.isoformat()}
+
+    def make_rows(self):
+        """芳苑 1 輛、彰化市 1 輛（停著）、臺北 1 輛。"""
+        fangyuan, changhua = app.get_town_center("芳苑鄉"), app.get_town_center("彰化市")
+        return [self.make_row("A", *fangyuan), self.make_row("B", *changhua, speed=0),
+                self.make_row("C", 121.5, 25.0)]
+
+    def show(self, answer, now=None):
+        """畫出地圖頁，回傳畫面。self.calls 記錄取得資料的次數。"""
+        self.calls = []
+
+        def fake_get(use_snapshot=False):
+            self.calls.append(use_snapshot)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        patcher = patch.object(live, "get_vehicle_data", fake_get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        element = app.ServiceMap(now or self.NOW, False, lambda value: None, on_refresh=lambda: None)
+        box, rc = solara.render(element, handle_error=False)
+        self.addCleanup(rc.close)
+        return box
+
+    def turn_on(self, box, expected):
+        """打開開關，等資料出現，最多 5 秒。"""
+        switch = next(item for item in list_widgets(box) if "行駛中的公車" in str(getattr(item, "label", "")))
+        switch.v_model = True
+        for _ in range(100):
+            if expected in get_text(box):
+                return get_text(box)
+            time.sleep(0.05)
+        self.fail(f"沒有出現：{expected}\n{get_text(box)}")
+
+    def test_no_query_until_switched_on(self):
+        box = self.show(live.make_result(live.KIND_LIVE, self.make_rows(), self.NOW))
+        time.sleep(0.2)
+        self.assertEqual(self.calls, [])
+        text = self.turn_on(box, "資料種類：即時")
+        self.assertEqual(self.calls, [False])
+        self.assertIn("地圖範圍內 2 輛，範圍外 1 輛", text)
+        self.assertIn("2026-12-28 12:00", text)
+        self.assertNotIn("快照，不是現在", text)
+
+    def test_snapshot_uses_its_own_time_and_is_labelled(self):
+        data = live.make_result(live.KIND_SNAPSHOT, self.make_rows(), self.NOW)
+        text = self.turn_on(self.show(data, self.NOW + timedelta(days=3)), "資料種類：快照")
+        self.assertIn("請勿用來搭車", text)
+        self.assertIn("地圖範圍內 2 輛", text)
+
+    def test_old_result_does_not_show_old_positions(self):
+        data = live.make_result(live.KIND_LAST_SUCCESS, self.make_rows(), self.NOW, "TDX 呼叫次數過多（HTTP 429）")
+        text = self.turn_on(self.show(data, self.NOW + timedelta(minutes=10)), "HTTP 429")
+        self.assertIn("地圖範圍內 0 輛，範圍外 0 輛", text)
+
+    def test_no_data_and_error_do_not_break_the_page(self):
+        box = self.show(live.make_result(live.KIND_NONE, [], None, "沒有快照檔"))
+        self.assertIn("沒有快照檔", self.turn_on(box, "目前沒有公車位置資料"))
+        self.turn_on(self.show(RuntimeError("測試錯誤")), "公車位置發生錯誤")
+
+    def test_markers(self):
+        vehicles = app.keep_in_map(live.find_vehicles(self.make_rows(), self.NOW), app.WHOLE_COUNTY)
+        figure = app.make_map("平日", "全天", vehicles=vehicles)
+        trace = figure.data[-1]
+        self.assertEqual(trace.name, "行駛中的公車")
+        self.assertEqual(list(trace.marker.symbol), ["arrow-wide", "circle"])
+        self.assertEqual(trace.marker.angle[0], 45)
+        # 名稱的白底不能蓋住公車
+        self.assertEqual({item.bgcolor for item in figure.layout.annotations}, {"rgba(255, 255, 255, 0)"})
+        self.assertIn("6710 往南王功（員林客運）", trace.text[0])
+        self.assertIn("12:00:00", trace.text[0])
+        self.assertEqual([item["plate"] for item in app.keep_in_map(vehicles, "芳苑鄉")], ["A"])
+
+    def test_unknown_route_does_not_crash(self):
+        rows = [self.make_row("A", 120.4, 23.9, sub_route="THB9999")]
+        vehicle = live.find_vehicles(rows, self.NOW)[0]
+        self.assertIn("路線不明", app.describe_vehicle(vehicle))
 
 
 class HeartbeatTest(unittest.TestCase):

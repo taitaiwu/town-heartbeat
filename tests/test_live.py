@@ -249,6 +249,54 @@ class SnapshotTest(LiveTestCase):
                     self.assertEqual(live.load_snapshot(path)["kind"], live.KIND_NONE)
 
 
+class VehicleDataTest(LiveTestCase):
+    """檢查車輛位置的快取，與預估到站分開計算。"""
+
+    def setUp(self):
+        super().setUp()
+        cache = live.LiveCache(SNAPSHOT, clock=lambda: self.now, request=live.request_vehicle_rows)
+        for name, value in (("_vehicle_cache", cache), ("_vehicle_snapshot", SNAPSHOT)):
+            patcher = patch.object(live, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_request_asks_for_positions_of_12_routes(self):
+        live.get_vehicle_data()
+        address = self.tdx.requests[0].full_url
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(address).query)
+        self.assertTrue(address.startswith(live.VEHICLE_URL + "?"))
+        self.assertEqual(query["$select"], [live.VEHICLE_COLUMNS])
+        for route_id in live.ROUTE_IDS:
+            self.assertIn(f"RouteUID eq '{route_id}'", query["$filter"][0])
+
+    def test_only_one_call_within_60_seconds(self):
+        for _ in range(5):
+            live.get_vehicle_data()
+        self.assertEqual(len(self.tdx.requests), 1)
+        self.now += 60
+        live.get_vehicle_data()
+        self.assertEqual(len(self.tdx.requests), 2)
+
+    def test_arrivals_and_positions_do_not_mix(self):
+        self.tdx.live_answer = [{"PlateNumb": "車"}]
+        live.get_vehicle_data()
+        self.tdx.live_answer = ROWS
+        self.assertEqual(live.get_live_data()["rows"], ROWS)
+        self.assertEqual(live.get_vehicle_data()["rows"], [{"PlateNumb": "車"}])
+
+    def test_snapshot_mode_does_not_connect(self):
+        self.assertEqual(live.get_vehicle_data(use_snapshot=True)["kind"], live.KIND_SNAPSHOT)
+        with patch.dict("os.environ", {"LIVE_MODE": ""}):
+            self.assertEqual(live.get_vehicle_data()["kind"], live.KIND_SNAPSHOT)
+        self.assertEqual((self.tdx.logins, len(self.tdx.requests)), (0, 0))
+
+    def test_failure_falls_back(self):
+        self.tdx.live_answer = http_error(429)
+        result = live.get_vehicle_data()
+        self.assertEqual(result["kind"], live.KIND_SNAPSHOT)
+        self.assertIn("429", result["message"])
+
+
 class RequestTest(LiveTestCase):
     def test_request_follows_quota_rules(self):
         live.get_live_data()
@@ -316,6 +364,52 @@ class ArrivalTest(unittest.TestCase):
     def test_covered_routes(self):
         self.assertTrue(live.is_covered("THB6738A1"))
         self.assertFalse(live.is_covered("THB629001"))
+
+
+def make_vehicle(plate="A", time="14:00:00", **changes):
+    """組成一筆 A1 資料。欄位名稱依 TDX 規格檔。"""
+    row = {"PlateNumb": plate, "SubRouteUID": "THB671001",
+           "BusPosition": {"PositionLon": 120.4, "PositionLat": 23.9}, "Speed": 30, "Azimuth": 90,
+           "DutyStatus": 1, "BusStatus": 0, "GPSTime": f"2026-12-26T{time}+08:00"}
+    row.update(changes)
+    return row
+
+
+class VehicleTest(unittest.TestCase):
+    """檢查哪些車會畫在地圖上。"""
+
+    NOW = datetime(2026, 12, 26, 14, 2, tzinfo=timetable.TAIWAN_TIME)
+
+    def find(self, *rows):
+        return live.find_vehicles(rows, self.NOW)
+
+    def test_running_bus(self):
+        vehicle = self.find(make_vehicle())[0]
+        self.assertEqual((vehicle["lon"], vehicle["lat"], vehicle["azimuth"]), (120.4, 23.9, 90))
+        self.assertEqual(vehicle["reported_at"].minute, 0)
+
+    def test_buses_not_in_service_are_hidden(self):
+        for changes in ({"DutyStatus": 0}, {"DutyStatus": 2}, {"BusStatus": 99}, {"BusStatus": 101}):
+            with self.subTest(changes):
+                self.assertEqual(self.find(make_vehicle(**changes)), [])
+
+    def test_old_position_is_hidden(self):
+        self.assertEqual(len(self.find(make_vehicle(time="13:57:00"))), 1)
+        self.assertEqual(self.find(make_vehicle(time="13:56:59")), [])
+
+    def test_same_bus_keeps_the_newest_position(self):
+        found = self.find(make_vehicle(time="14:01:00"), make_vehicle(time="14:00:00"), make_vehicle("B"))
+        self.assertEqual([(item["plate"], item["reported_at"].minute) for item in found], [("A", 1), ("B", 0)])
+
+    def test_stopped_bus_has_no_direction(self):
+        self.assertIsNone(self.find(make_vehicle(Speed=0, Azimuth=0))[0]["azimuth"])
+        self.assertEqual(self.find(make_vehicle(Azimuth=0))[0]["azimuth"], 0)
+
+    def test_broken_rows_are_skipped(self):
+        for changes in ({"BusPosition": None}, {"BusPosition": {}}, {"GPSTime": None},
+                        {"GPSTime": "2026-12-26T14:00:00"}, {"GPSTime": "壞掉"}):
+            with self.subTest(changes):
+                self.assertEqual(self.find(make_vehicle(**changes)), [])
 
 
 if __name__ == "__main__":

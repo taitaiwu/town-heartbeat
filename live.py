@@ -1,8 +1,9 @@
-"""查詢 TDX 公路客運預估到站（N1），管理全站共用的快取與快照模式。
+"""查詢 TDX 公路客運的即時資料，管理全站共用的快取與快照模式。
 
-App 只能透過 get_live_data() 取得即時資料，不要在其他地方呼叫 TDX。
-取得的資料列用 find_arrivals() 挑出某個出發站的到站時間。
-這裡沒有背景輪詢：有頁面呼叫 get_live_data()，而且快取過期時，才會連網。
+App 只能透過以下兩個函式取得即時資料，不要在其他地方呼叫 TDX：
+    get_live_data()      預估到站（N1），再用 find_arrivals() 挑出某個出發站的到站時間
+    get_vehicle_data()   車輛位置（A1），再用 find_vehicles() 挑出行駛中的車
+這裡沒有背景輪詢：有頁面呼叫這兩個函式，而且快取過期時，才會連網。
 
 環境變數：
     LIVE_MODE            設成 live 才會呼叫 TDX；沒有設定或其他值都只讀快照
@@ -27,7 +28,9 @@ from pathlib import Path
 
 from timetable import get_taiwan_now
 
-SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "snapshot" / "live_n1.json"
+SNAPSHOT_DIR = Path(__file__).resolve().parent / "data" / "snapshot"
+SNAPSHOT_PATH = SNAPSHOT_DIR / "live_n1.json"
+VEHICLE_SNAPSHOT_PATH = SNAPSHOT_DIR / "live_a1.json"
 
 TOKEN_URL = (
     "https://tdx.transportdata.tw/auth/realms/TDXConnect"
@@ -35,6 +38,9 @@ TOKEN_URL = (
 )
 LIVE_URL = (
     "https://tdx.transportdata.tw/api/basic/v2/Bus/EstimatedTimeOfArrival/InterCity"
+)
+VEHICLE_URL = (
+    "https://tdx.transportdata.tw/api/basic/v2/Bus/RealTimeByFrequency/InterCity"
 )
 
 # 經過三鄉的公路客運路線，與班表中的路線相同（tests/test_live.py 會檢查）
@@ -45,6 +51,18 @@ ROUTE_IDS = [
 
 # 只取回頁面用得到的欄位（2026-12-26 實測後刪減）
 LIVE_COLUMNS = "SubRouteUID,StopUID,EstimateTime,StopStatus,SrcTransTime"
+VEHICLE_COLUMNS = (
+    "PlateNumb,SubRouteUID,BusPosition,Speed,Azimuth,DutyStatus,BusStatus,GPSTime"
+)
+
+# 勤務狀態 1 是已開始執勤；0 是還沒正式執勤，2 是已完成（依 TDX 使用注意事項）
+DUTY_RUNNING = 1
+
+# 這些行車狀況不是在載客：5 加油、99 非營運、101 包車（依 TDX 規格檔）
+NOT_IN_SERVICE = {5, 99, 101}
+
+# TDX 會保留每輛車 2 小時內的最後位置，超過這個時間沒有回報的不畫
+MAX_POSITION_AGE = timedelta(minutes=5)
 
 # StopStatus 的意思，依 TDX 規格檔
 STOP_STATUS = {
@@ -135,16 +153,16 @@ def request_token():
         raise LiveError("TDX 登入服務的回應格式不正確") from error
 
 
-def request_live_rows(token):
-    """呼叫一次 N1，取回三鄉相關路線的資料列。"""
+def request_rows(token, address, columns):
+    """呼叫一次 TDX，取回三鄉相關路線的資料列。"""
     conditions = [f"RouteUID eq '{route_id}'" for route_id in ROUTE_IDS]
     params = {
-        "$select": LIVE_COLUMNS,
+        "$select": columns,
         "$filter": " or ".join(conditions),
         "$top": MAX_ROWS,
         "$format": "JSON",
     }
-    url = LIVE_URL + "?" + urllib.parse.urlencode(params, safe="$,")
+    url = address + "?" + urllib.parse.urlencode(params, safe="$,")
     headers = {
         "Authorization": "Bearer " + token,
         "Accept-Encoding": "gzip",
@@ -155,6 +173,16 @@ def request_live_rows(token):
     if len(rows) >= MAX_ROWS:
         raise LiveError("TDX 回傳筆數達到上限，資料可能不完整")
     return rows
+
+
+def request_live_rows(token):
+    """呼叫一次 N1，取回預估到站。"""
+    return request_rows(token, LIVE_URL, LIVE_COLUMNS)
+
+
+def request_vehicle_rows(token):
+    """呼叫一次 A1，取回車輛位置。"""
+    return request_rows(token, VEHICLE_URL, VEHICLE_COLUMNS)
 
 
 def make_result(kind, rows, fetched_at, message=""):
@@ -183,10 +211,12 @@ def load_snapshot(path):
 
 
 class LiveCache:
-    """全站共用的即時資料快取。整個 App 只建立一個。"""
+    """全站共用的即時資料快取。整個 App 每種資料只建立一個。"""
 
-    def __init__(self, snapshot, clock=time.monotonic):
+    def __init__(self, snapshot, clock=time.monotonic, request=request_live_rows):
         self.snapshot = snapshot
+        # 快取過期時，用這個函式向 TDX 取得資料
+        self.request = request
         # 用只會往前走的時鐘計算經過秒數；測試時可以換成假時鐘
         self.clock = clock
         # 同一時間只讓一個人查詢，其他人等他查完後直接用快取
@@ -208,7 +238,7 @@ class LiveCache:
     def refresh(self):
         """呼叫 TDX 一次，並記下結果與下次可以呼叫的時間。"""
         try:
-            rows = request_live_rows(self.get_token())
+            rows = self.request(self.get_token())
         except LiveError as error:
             if error.status == 401:
                 self.token = None  # token 失效，下次重新登入
@@ -243,6 +273,8 @@ class LiveCache:
 # 伺服器啟動時建立一次，所有使用者共用；這時只讀快照檔，不會連網
 _snapshot = load_snapshot(SNAPSHOT_PATH)
 _cache = LiveCache(_snapshot)
+_vehicle_snapshot = load_snapshot(VEHICLE_SNAPSHOT_PATH)
+_vehicle_cache = LiveCache(_vehicle_snapshot, request=request_vehicle_rows)
 
 
 def is_live_enabled():
@@ -267,6 +299,13 @@ def get_live_data(use_snapshot=False):
     if use_snapshot or not is_live_enabled():
         return dict(_snapshot)
     return _cache.get()
+
+
+def get_vehicle_data(use_snapshot=False):
+    """取得車輛位置或快照，給地圖使用。參數與回傳格式和 get_live_data() 相同。"""
+    if use_snapshot or not is_live_enabled():
+        return dict(_vehicle_snapshot)
+    return _vehicle_cache.get()
 
 
 def is_covered(sub_route_uid):
@@ -319,3 +358,48 @@ def sort_key(item):
     if item["status"] != STATUS_UNKNOWN:
         return (1, 0, item["sub_route_name"])
     return (2, 0, item["sub_route_name"])
+
+
+def is_in_service(row):
+    """這輛車是否正在執勤載客。"""
+    return row.get("DutyStatus") == DUTY_RUNNING and row.get("BusStatus") not in NOT_IN_SERVICE
+
+
+def read_vehicle(row):
+    """把一筆 A1 資料整理成畫地圖要用的內容。缺少位置或時間時回傳 None。"""
+    try:
+        vehicle = {
+            "plate": row["PlateNumb"],
+            "sub_route_uid": row["SubRouteUID"],
+            "lon": float(row["BusPosition"]["PositionLon"]),
+            "lat": float(row["BusPosition"]["PositionLat"]),
+            "reported_at": datetime.fromisoformat(row["GPSTime"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    if vehicle["reported_at"].tzinfo is None:
+        return None
+    # 停著的車方位角沒有意義，當作沒有方向
+    is_moving = (row.get("Speed") or 0) > 0
+    vehicle["azimuth"] = row.get("Azimuth") if is_moving else None
+    return vehicle
+
+
+def find_vehicles(rows, reference):
+    """從 A1 資料挑出行駛中、最近有回報位置的車，每輛車只留最新一筆。
+
+    rows 是 get_vehicle_data() 的資料列，reference 是用來判斷位置新舊的時間。
+    回傳的每個 dict：plate、sub_route_uid、lon、lat、reported_at、azimuth（沒有方向時是 None）。
+    """
+    latest = {}
+    for row in rows:
+        if not is_in_service(row):
+            continue
+        vehicle = read_vehicle(row)
+        # 車機時鐘可能快一點，所以前後都容許同樣的誤差
+        if vehicle is None or abs(reference - vehicle["reported_at"]) > MAX_POSITION_AGE:
+            continue
+        old = latest.get(vehicle["plate"])
+        if old is None or vehicle["reported_at"] > old["reported_at"]:
+            latest[vehicle["plate"]] = vehicle
+    return sorted(latest.values(), key=lambda vehicle: vehicle["plate"])
