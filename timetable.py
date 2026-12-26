@@ -1,6 +1,6 @@
 """讀取整理好的班表，計算下一班車與末班車。
 
-這裡只讀 data/timetable/ 與 data/spatial/ 的 Parquet，不連網，也不呼叫 TDX。
+這裡只讀 data/timetable/、data/spatial/ 與 data/profile/ 的 Parquet，不連網，也不呼叫 TDX。
 所有結果都依班表計算，不是即時動態。
 
 主要給頁面使用的函式：
@@ -15,6 +15,7 @@
     list_map_stops()                 地圖上的站牌
     list_town_trips(town, date)      某一天停靠某鄉的車次，用來畫心跳
     list_town_counts(date)           某一天各鄉鎮市的車次數，與沒有時刻的車次數
+    list_town_profiles()             各鄉鎮市的人口、學校、診所與消防分隊
 """
 
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ import duckdb
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / "timetable"
 SPATIAL_DIR = Path(__file__).resolve().parent / "data" / "spatial"
+PROFILE_DIR = Path(__file__).resolve().parent / "data" / "profile"
 
 # Asia/Taipei 沒有日光節約時間，固定比 UTC 快 8 小時。
 # 用固定時差，就不必依賴伺服器有沒有安裝時區資料。
@@ -50,7 +52,7 @@ MAX_DATA_AGE_DAYS = 30
 MIN_SUSPENDED_ROUTES = 3
 
 
-def create_connection(data_dir, spatial_dir=SPATIAL_DIR):
+def create_connection(data_dir, spatial_dir=SPATIAL_DIR, profile_dir=PROFILE_DIR):
     """把 Parquet 讀進記憶體，然後關閉 DuckDB 的讀檔與連網功能。"""
     connection = duckdb.connect()
     connection.execute(
@@ -72,6 +74,10 @@ def create_connection(data_dir, spatial_dir=SPATIAL_DIR):
     connection.execute(
         "CREATE TABLE map_stops AS SELECT * FROM read_parquet(?)",
         [str(spatial_dir / "stops.parquet")],
+    )
+    connection.execute(
+        "CREATE TABLE town_profile AS SELECT * FROM read_parquet(?)",
+        [str(profile_dir / "town_profile.parquet")],
     )
     # 建完表就關閉，不要移除這一行；之後的查詢都讀不到檔案
     connection.execute("SET enable_external_access = false")
@@ -123,6 +129,11 @@ def list_service_areas(day_type):
 def list_map_stops():
     """列出地圖上的站牌。「平日全天」等四個欄位記錄該時段有沒有車。"""
     return run_query("SELECT * FROM map_stops ORDER BY stop_uid", [])
+
+
+def list_town_profiles():
+    """列出 26 個鄉鎮市的人口、學校、診所與消防分隊，由 src/build_profile.py 整理。"""
+    return run_query("SELECT * FROM town_profile ORDER BY town", [])
 
 
 def list_home_stops(town):

@@ -3,6 +3,7 @@
 
 「今晚回家」（F-04、F-09）：選擇家鄉站與出發站，顯示即時到站、下一班車、末班車與倒數。
 「鄉鎮心跳」（F-05、F-11）：比較各鄉鎮市今天的班次，每一班車畫成一次心跳。
+「鄉鎮病歷」（F-07）：把一個鄉鎮市的人口、學校、班次與夜間服務放在同一頁，可和另一個鄉鎮市對照。
 「服務範圍地圖」（F-10、F-12）：比較全天與入夜後，有多少土地在公車站牌附近，也可以顯示行駛中的公車。
 末班車與倒數都依班表計算。即時資料只透過 live.py 取得，這裡不直接呼叫 TDX。
 
@@ -31,7 +32,14 @@ settings.assets.extra_locations = [str(Path(__file__).resolve().parent / "assets
 
 VIEW_HOME = "今晚回家"
 VIEW_HEART = "鄉鎮心跳"
+VIEW_PROFILE = "鄉鎮病歷"
 VIEW_MAP = "服務範圍地圖"
+
+# 頁面最上方的四個按鈕要放進手機寬度，所以縮小左右留白
+VIEW_CSS = """
+.view-buttons { max-width: 100%; }
+.view-buttons .v-btn { flex: 1 1 auto; min-width: 0 !important; padding: 0 6px !important; letter-spacing: 0; }
+"""
 
 TOWNS = [
     "彰化市", "員林市", "和美鎮", "鹿港鎮", "溪湖鎮", "二林鎮", "田中鎮", "北斗鎮",
@@ -136,6 +144,50 @@ HEART_LIMITS = """
 - **時刻是車到該鄉鎮市第一站的時間，** 多數是推估值。
 - **尚未納入幸福巴士，** 實際的交通服務可能比圖上多。
 """
+
+# 「鄉鎮病歷」一開始顯示的鄉鎮市與對照的鄉鎮市
+DEFAULT_PROFILE_TOWN = "大城鄉"
+DEFAULT_COMPARE_TOWN = "員林市"
+NO_COMPARE = "不對照"
+
+# 只有查到資料的鄉鎮才寫派出所，其他鄉鎮不顯示，也不能寫成「夜間有駐警」。
+# 新聞連結寫在下面的 PROFILE_SOURCES
+POLICE_NOTES = {
+    "大城鄉": "西港派出所",
+    "芳苑鄉": "路上派出所",
+    "竹塘鄉": "永安派出所",
+}
+
+# 學校數容易誤解的鄉鎮，另外說明
+SCHOOL_NOTES = {
+    "竹塘鄉": "民靖國小自 2025 年 8 月 1 日起併為竹塘國小民靖分校，因此不另計一所；校區仍在，學生計入竹塘國小。",
+}
+
+PROFILE_LIMITS = """
+- **年齡是人口的年齡中位數，** 代表一半的人比它年長，不代表這個地方健康或衰弱。
+- **名次只是排列順序，** 不是評分，也沒有合成總分。數字相同時名次並列。
+- **出生與死亡人數少的鄉鎮，** 每年的變化可能很大。
+- **診所是有健保特約的西醫診所，包含衛生所，** 不含牙醫、中醫與醫院。
+- **看診時段是診所向健保署登記的，** 可能臨時調整，就醫前請先打電話確認。
+- **設施少不代表沒有人照顧，** 也可以到鄰近鄉鎮市使用服務。
+- **消防分隊只列數量，不排名。** 分隊數不等於人力，也不等於到場速度。
+- **班次尚未納入幸福巴士。**
+"""
+
+PROFILE_SOURCES = """
+- 人口與年齡：[內政部戶政司](https://data.gov.tw/dataset/77132)，2025 年 12 月底，增減與 2020 年 12 月底相比
+- 出生與死亡：[內政部戶政司](https://data.gov.tw/dataset/77140)，2025 年 2 月至 2026 年 1 月
+- 國小：[教育部統計處](https://data.gov.tw/dataset/6240)，114 學年，增減與 109 學年相比
+- 診所：[衛生福利部中央健康保險署](https://data.gov.tw/dataset/39283)，{clinic_date} 下載
+- 派出所：[聯合報，2026-07-31](https://udn.com/news/story/7320/9663056)，只查到大城、芳苑、竹塘的情形
+- 消防分隊：[彰化縣消防局](https://data.gov.tw/dataset/174692)，2026-12-27 核對
+- 班次與服務範圍：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表，班表日期 {data_date}，依班表計算，不是即時資料；鄉鎮市區界線來自內政部國土測繪中心，面積來自彰化縣政府主計處
+
+戶政司、教育部、健保署與消防局的資料依[政府資料開放授權條款第 1 版](https://data.gov.tw/license)使用，由本專題整理計算。
+"""
+
+# 各鄉鎮市的人口、學校、診所與消防分隊，伺服器啟動時讀一次
+PROFILES = {row["town"]: row for row in timetable.list_town_profiles()}
 
 # 鄉鎮界與服務範圍的圖形，伺服器啟動時讀一次
 MAP_FILE = Path(__file__).resolve().parent / "data" / "spatial" / "map_layers.geojson"
@@ -742,7 +794,7 @@ def format_trip_time(trip):
     return prefix + trip["time"].strftime("%H:%M")
 
 
-def make_heartbeat_figure(trips_by_town, now_minutes):
+def make_heartbeat_figure(trips_by_town, now_minutes, height=360):
     """畫出各鄉 24 小時的心電圖，由上往下排列，共用同一個時間軸。"""
     figure = go.Figure()
     towns = list(trips_by_town)
@@ -789,7 +841,7 @@ def make_heartbeat_figure(trips_by_town, now_minutes):
     )
     figure.update_yaxes(visible=False, fixedrange=True, range=[-0.5, top + 0.4])
     figure.update_layout(
-        autosize=True, height=360, margin={"l": 16, "r": 20, "t": 0, "b": 30},
+        autosize=True, height=height, margin={"l": 16, "r": 20, "t": 0, "b": 30},
         plot_bgcolor="white", dragmode=False, showlegend=False,
     )
     return figure
@@ -854,13 +906,19 @@ def get_heart_status(trips, next_trips, now, untimed_count=0):
     return False, "今天已無車"
 
 
+def get_heart_style(rate, beating):
+    """愛心的顏色與跳動速度。rate 是每千人班次。"""
+    style = {"color": HEART_COLOR if beating else REST_COLOR}
+    if beating:
+        style["animation"] = f"town-heartbeat {60 / (rate * BEATS_PER_RATE):.2f}s ease-in-out infinite"
+    return style
+
+
 @solara.component
 def TownHeart(town, trips, beating, status):
     """一個鄉鎮市的愛心與數字。每千人班次越多，愛心跳得越快。"""
     rate = get_rate(town, len(trips))
-    style = {"color": HEART_COLOR if beating else REST_COLOR}
-    if beating:
-        style["animation"] = f"town-heartbeat {60 / (rate * BEATS_PER_RATE):.2f}s ease-in-out infinite"
+    style = get_heart_style(rate, beating)
     with solara.Column(gap="0px", align="center", style={"flex": "1 1 0", "min-width": "0", "text-align": "center"}):
         solara.Div(children=["♥"], classes=["town-heart"], style=style)
         solara.Text(town, style={"font-weight": "bold"})
@@ -961,6 +1019,184 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
     solara.Markdown("### 心跳圖使用限制\n" + HEART_LIMITS)
 
 
+def get_town_values(today):
+    """算出 26 個鄉鎮市要顯示與排名的數字，回傳 {鄉鎮市: {項目: 數字}}。"""
+    counts = {row["town"]: row["trip_count"] for row in timetable.list_town_counts(today)}
+    areas = {(row["town"], row["period"]): row["covered_ratio"] for row in timetable.list_service_areas(DAY_TYPES[0])}
+    values = {}
+    for town, profile in PROFILES.items():
+        trip_count = counts.get(town, 0)  # 沒有任何班次的鄉鎮市不會出現在查詢結果
+        values[town] = {
+            **profile,
+            "trips": trip_count,
+            "trip_rate": get_rate(town, trip_count),
+            "death_ratio": profile["deaths"] / profile["births"],
+            "clinic_rate": profile["clinics"] / profile["population"] * 1000,
+            "area_all_day": areas[(town, PERIODS[0])],
+            "area_evening": areas[(town, PERIODS[1])],
+        }
+    return values
+
+
+def describe_rank(values, town, name, order, highest_first):
+    """寫出某個項目在全縣的名次。數字相同時名次並列。"""
+    number = values[town][name]
+    others = [row[name] for row in values.values()]
+    ahead = sum(other > number if highest_first else other < number for other in others)
+    tied = "並列" if others.count(number) > 1 else ""
+    return f"全縣{tied}第 {ahead + 1} 名（{order}）"
+
+
+def format_change(change):
+    """增減率，減少用負號，增加用加號。"""
+    return f"{change:+.1%}".replace("-", "−")
+
+
+def describe_weight(change):
+    """把 5 年人口增減寫成體重變化。"""
+    verb = "瘦了" if change < 0 else "胖了"
+    return f"5 年{verb} {abs(change):.1%}"
+
+
+# 鄉鎮病歷的各個段落。每一項是：名稱、把數字寫成文字的函式、排名用的欄位、排列順序、是否由大到小。
+# 不排名的項目，後三個寫 None
+PROFILE_SECTIONS = {
+    "新生與告別": [
+        ("一年出生", lambda row: f"{row['births']:,} 人", None, None, None),
+        ("一年死亡", lambda row: f"{row['deaths']:,} 人", None, None, None),
+        ("每迎來 1 個新生兒，送走", lambda row: f"{row['death_ratio']:.1f} 人", "death_ratio", "由多到少", True),
+    ],
+    "童年": [
+        ("0–5 歲人口 5 年增減", lambda row: format_change(row["young_change"]), "young_change", "減幅由大到小", False),
+        ("國小學生 5 年增減", lambda row: format_change(row["student_change"]), "student_change", "減幅由大到小", False),
+        ("有學生的國小", lambda row: f"{row['schools']} 所", None, None, None),
+    ],
+    "天黑以後": [
+        ("公車服務範圍，平日全天", lambda row: f"{row['area_all_day']:.1%}", None, None, None),
+        ("公車服務範圍，平日 19:00 後", lambda row: f"{row['area_evening']:.1%}", "area_evening", "由小到大", False),
+        ("登記平日夜診的診所", lambda row: f"{row['evening_clinics']} 家", "evening_clinics", "由少到多", False),
+    ],
+    "基本資料": [
+        ("診所", lambda row: f"{row['clinics']} 家", None, None, None),
+        ("每千人診所", lambda row: f"{row['clinic_rate']:.2f} 家", "clinic_rate", "由少到多", False),
+        ("牙醫診所", lambda row: f"{row['dental_clinics']} 家", None, None, None),
+        ("消防分隊", lambda row: f"{row['fire_stations']} 個", None, None, None),
+    ],
+}
+HEART_ROWS = [
+    ("今天的班次", lambda row: f"{row['trips']} 班", None, None, None),
+    ("每千人班次", lambda row: f"{row['trip_rate']:.1f} 班", "trip_rate", "由多到少", True),
+]
+
+
+@solara.component
+def ProfileTable(rows, values, town, compare):
+    """一個段落的表格：項目與名次、選定的鄉鎮市、對照的鄉鎮市。"""
+    # 數字欄固定寬度，各段落的表格才會對齊
+    number_style = "width: 84px; text-align: right; white-space: nowrap; padding: 6px 0; vertical-align: top;"
+    towns = [town] + ([compare] if compare else [])
+
+    header = [solara.v.Html(tag="th", children=["項目"], style_="text-align: left; font-weight: normal;")]
+    for name in towns:
+        header.append(solara.v.Html(tag="th", children=[name], style_=number_style))
+    lines = [solara.v.Html(tag="tr", children=header)]
+
+    for label, format_value, rank_name, order, highest_first in rows:
+        title = [label]
+        if rank_name:
+            rank = describe_rank(values, town, rank_name, order, highest_first)
+            title.append(solara.v.Html(tag="div", children=[rank], style_="font-size: 13px; color: #666;"))
+        cells = [solara.v.Html(tag="td", children=title, style_="padding: 6px 0;")]
+        for name in towns:
+            weight = "font-weight: bold; font-size: 18px;" if name == town else "color: #555;"
+            cells.append(solara.v.Html(tag="td", children=[format_value(values[name])], style_=number_style + weight))
+        lines.append(solara.v.Html(tag="tr", children=cells, style_="border-top: 1px solid #ddd;"))
+    solara.v.Html(tag="table", children=lines, style_="width: 100%; table-layout: fixed; border-collapse: collapse;")
+
+
+@solara.component
+def ProfileHeart(town, trips, untimed_count, now):
+    """鄉鎮病歷的心電圖與最晚一班。"""
+    now_minutes = now.hour * 60 + now.minute
+    figure = make_heartbeat_figure({town: trips}, now_minutes, height=170)
+    # 寬度設 0 再撐到 100%，圖才不會把整個頁面撐寬，超出手機畫面
+    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
+        solara.FigurePlotly(figure, dependencies=[town, now.date(), now_minutes])
+    if trips:
+        last = trips[-1]
+        solara.Text(f"最晚一班：{format_trip_time(last)}，{last['sub_route_name']} 往{last['destination']}")
+    else:
+        solara.Text("今天沒有班次。")
+    if untimed_count:
+        solara.Text(f"另有 {untimed_count} 班車缺少時刻，未計入；實際最晚一班可能更晚。")
+
+
+@solara.component
+def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
+    """鄉鎮病歷：一個鄉鎮市的人口、班次、學校與夜間服務，可和另一個鄉鎮市對照。"""
+    town, set_town = solara.use_state(first_town or DEFAULT_PROFILE_TOWN)
+    chosen, set_chosen = solara.use_state(DEFAULT_COMPARE_TOWN)
+    # 選到同一個鄉鎮市時不對照
+    compare = None if chosen in (NO_COMPARE, town) else chosen
+    today = now.date()
+    values = get_town_values(today)
+    row = values[town]
+    trips = timetable.list_town_trips(town, today)
+    untimed = {item["town"]: item["untimed_count"] for item in timetable.list_town_counts(today)}.get(town, 0)
+    beating, _ = get_heart_status(trips, [], now, untimed)
+
+    # 沒有要倒數，只借用它每分鐘更新一次「現在」；頁面關閉就停止
+    Countdown(
+        next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
+        event_refresh=lambda *_: on_refresh(),
+    )
+    solara.Style(HEART_CSS)
+    solara.Text("這個鄉鎮市，過得怎麼樣？", style={"font-size": "20px", "font-weight": "bold"})
+    solara.Select("選擇鄉鎮市", values=TOWNS, value=town, on_value=set_town)
+    solara.Select("和誰對照？", values=[NO_COMPARE] + TOWNS, value=chosen, on_value=set_chosen)
+
+    with solara.Div(style={"display": "flex", "gap": "12px", "align-items": "center"}):
+        # 班表過期後，不再判斷現在有沒有車
+        heart_style = get_heart_style(row["trip_rate"], beating and not expired)
+        solara.Div(children=["♥"], classes=["town-heart"], style=heart_style)
+        with solara.Column(gap="0px"):
+            solara.Text(f"{town}　{row['median_age']:.1f} 歲", style={"font-size": "24px", "font-weight": "bold"})
+            solara.Text(f"{row['population']:,} 人，{describe_weight(row['population_change'])}")
+    solara.Text(
+        f"年齡：{describe_rank(values, town, 'median_age', '由高到低', True)}｜"
+        f"體重：{describe_rank(values, town, 'population_change', '減幅由大到小', False)}",
+        style={"font-size": "13px", "color": "#666"},
+    )
+    if compare:
+        other = values[compare]
+        solara.Text(
+            f"對照：{compare} {other['median_age']:.1f} 歲，{other['population']:,} 人，"
+            f"{describe_weight(other['population_change'])}"
+        )
+
+    solara.Markdown("### 心跳")
+    if timetable.has_suspension(today):
+        solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
+    ProfileHeart(town, trips, untimed, now)
+    ProfileTable(HEART_ROWS, values, town, compare)
+    solara.Text(f"班次與服務範圍依班表計算，不是即時資料｜班表日期：{data_date}")
+
+    for title, rows in PROFILE_SECTIONS.items():
+        solara.Markdown(f"### {title}")
+        ProfileTable(rows, values, town, compare)
+        if title == "童年":
+            if row["schools"] != row["schools_before"]:
+                solara.Text(f"{town}有學生的國小，5 年前是 {row['schools_before']} 所。")
+            if town in SCHOOL_NOTES:
+                solara.Text(SCHOOL_NOTES[town])
+        if title == "天黑以後" and town in POLICE_NOTES:
+            solara.Text(f"{POLICE_NOTES[town]}自 2026 年 8 月 1 日起，每日午夜至上午 8 時不駐警，仍可撥 110。")
+
+    solara.Button(f"查{town}的今晚末班車", color="primary", on_click=lambda: on_find_bus(town))
+    solara.Markdown("### 資料來源與時間\n" + PROFILE_SOURCES.format(clinic_date=row["clinic_date"], data_date=data_date))
+    solara.Markdown("### 鄉鎮病歷使用限制\n" + PROFILE_LIMITS)
+
+
 @solara.component
 def DataSource(data_date, expired):
     """班表的種類、來源與資料日期。"""
@@ -994,6 +1230,10 @@ def Page():
         set_home(value)
         set_origin(None)
 
+    def find_bus(value):
+        choose_town(value)
+        set_view(VIEW_HOME)
+
     now = timetable.get_taiwan_now()
     data_date = timetable.get_data_date()
     expired = timetable.is_expired(data_date, now.date())
@@ -1007,11 +1247,17 @@ def Page():
         solara.Text("查詢彰化縣 26 個鄉鎮市的回家末班車。")
         DataSource(data_date, expired)
 
-        solara.ToggleButtonsSingle(value=view, values=[VIEW_HOME, VIEW_HEART, VIEW_MAP], on_value=set_view)
+        solara.Style(VIEW_CSS)
+        solara.ToggleButtonsSingle(
+            value=view, values=[VIEW_HOME, VIEW_HEART, VIEW_PROFILE, VIEW_MAP], on_value=set_view,
+            classes=["view-buttons"],
+        )
         if view == VIEW_MAP:
             ServiceMap(now, use_snapshot, set_use_snapshot, on_refresh=refresh)
         elif view == VIEW_HEART:
             TownHeartbeats(now, data_date, expired, on_refresh=refresh)
+        elif view == VIEW_PROFILE:
+            TownProfile(now, data_date, expired, town, on_find_bus=find_bus, on_refresh=refresh)
         else:
             solara.Select("1. 家鄉在哪個鄉鎮市？", values=TOWNS, value=town, on_value=choose_town)
             if town:
