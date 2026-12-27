@@ -38,11 +38,11 @@ class DaytimeTest(unittest.TestCase):
         self.assertFalse(probe_daytime.wait_until(now - timedelta(hours=5)))
 
     def test_judge(self):
-        passed, _ = probe_daytime.judge([make_row(), make_row("B", duty=2, speed=0)], NOW)
+        passed, _ = probe_daytime.judge([make_row(), make_row("B", duty=0), make_row("C", duty=2, speed=0)], NOW)
         self.assertTrue(passed)
-        passed, text = probe_daytime.judge([make_row(), make_row("B", duty=0)], NOW)
+        passed, text = probe_daytime.judge([make_row(), make_row("B", duty=2)], NOW)
         self.assertFalse(passed)
-        self.assertIn("勤務狀態 0 有 1 輛", text)
+        self.assertIn("勤務狀態 2 有 1 輛", text)
         for rows in ([], [make_row(minutes_ago=60)], [make_row(speed=0)], [make_row(bus_status=99)]):
             self.assertIn("無法判斷", probe_daytime.judge(rows, NOW)[1])
 

@@ -389,9 +389,14 @@ class VehicleTest(unittest.TestCase):
         self.assertEqual(vehicle["reported_at"].minute, 0)
 
     def test_buses_not_in_service_are_hidden(self):
-        for changes in ({"DutyStatus": 0}, {"DutyStatus": 2}, {"BusStatus": 99}, {"BusStatus": 101}):
+        for changes in ({"DutyStatus": 2}, {"BusStatus": 5}, {"BusStatus": 99}, {"BusStatus": 101}):
             with self.subTest(changes):
                 self.assertEqual(self.find(make_vehicle(**changes)), [])
+
+    def test_duty_status_zero_is_shown(self):
+        """1630 與 1652 的車在行駛中也回報 0（2026-12-27 實測）。"""
+        self.assertEqual(len(self.find(make_vehicle(DutyStatus=0))), 1)
+        self.assertEqual(self.find(make_vehicle(DutyStatus=0, time="13:56:59")), [])
 
     def test_old_position_is_hidden(self):
         self.assertEqual(len(self.find(make_vehicle(time="13:57:00"))), 1)

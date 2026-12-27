@@ -55,8 +55,9 @@ VEHICLE_COLUMNS = (
     "PlateNumb,SubRouteUID,BusPosition,Speed,Azimuth,DutyStatus,BusStatus,GPSTime"
 )
 
-# 勤務狀態 1 是已開始執勤；0 是還沒正式執勤，2 是已完成（依 TDX 使用注意事項）
-DUTY_RUNNING = 1
+# 勤務狀態 0 是還沒正式執勤，1 是已開始，2 是已完成（依 TDX 使用注意事項）。
+# 2026-12-27 實測，1630 與 1652 的車在行駛中也一律回報 0，所以只排除 2
+DUTY_FINISHED = 2
 
 # 這些行車狀況不是在載客：5 加油、99 非營運、101 包車（依 TDX 規格檔）
 NOT_IN_SERVICE = {5, 99, 101}
@@ -361,8 +362,8 @@ def sort_key(item):
 
 
 def is_in_service(row):
-    """這輛車是否正在執勤載客。"""
-    return row.get("DutyStatus") == DUTY_RUNNING and row.get("BusStatus") not in NOT_IN_SERVICE
+    """這輛車是否可能在載客：排除已完成勤務，以及加油、非營運、包車的車。"""
+    return row.get("DutyStatus") != DUTY_FINISHED and row.get("BusStatus") not in NOT_IN_SERVICE
 
 
 def read_vehicle(row):
