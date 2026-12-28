@@ -45,10 +45,17 @@ VEHICLE_URL = (
     "https://tdx.transportdata.tw/api/basic/v2/Bus/RealTimeByFrequency/InterCity"
 )
 
-# 經過三鄉的公路客運路線，與班表中的路線相同（tests/test_live.py 會檢查）
+# 班表中的全部公路客運路線（tests/test_live.py 會檢查）。市區公車是另一支 API，尚未納入
 ROUTE_IDS = [
-    "THB1630", "THB1652", "THB6707", "THB6708", "THB6710", "THB6712",
-    "THB6713", "THB6714", "THB6736", "THB6737", "THB6738", "THB6743",
+    "THB1621", "THB1630", "THB1652", "THB1806", "THB1828", "THB1829",
+    "THB1830", "THB6290", "THB6673", "THB6700", "THB6701", "THB6702",
+    "THB6704", "THB6705", "THB6706", "THB6707", "THB6708", "THB6709",
+    "THB6710", "THB6712", "THB6713", "THB6714", "THB6715", "THB6716",
+    "THB6735", "THB6736", "THB6737", "THB6738", "THB6743", "THB6881",
+    "THB6882", "THB6900", "THB6901", "THB6902", "THB6903", "THB6904",
+    "THB6906", "THB6907", "THB6911", "THB6912", "THB6914", "THB6915",
+    "THB6916", "THB6917", "THB6918", "THB6919", "THB6923", "THB6924",
+    "THB6925", "THB6927", "THB6928", "THB6933", "THB6934", "THB6936",
 ]
 
 # 只取回頁面用得到的欄位（2026-12-26 實測後刪減）
@@ -160,7 +167,7 @@ def request_token():
 
 
 def request_rows(token, address, columns):
-    """呼叫一次 TDX，取回三鄉相關路線的資料列。"""
+    """呼叫一次 TDX，取回 ROUTE_IDS 各路線的資料列。"""
     conditions = [f"RouteUID eq '{route_id}'" for route_id in ROUTE_IDS]
     params = {
         "$select": columns,

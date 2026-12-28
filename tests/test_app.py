@@ -214,7 +214,8 @@ class LiveArrivalsTest(unittest.TestCase):
         self.assertEqual(self.calls, [False])
 
     def test_uncovered_route_does_not_load(self):
-        box = self.show("鹿港乘車處", "頂見口", None)
+        # 這兩站之間只有市區公車 18路，不在即時資料的範圍
+        box = self.show("C119軍機公園", "孔子廟", None)
         self.assertIn("尚未納入即時到站的路線", get_text(box))
         time.sleep(0.2)
         self.assertEqual(self.calls, [])

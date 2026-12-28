@@ -260,7 +260,7 @@ class VehicleDataTest(LiveTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_request_asks_for_positions_of_12_routes(self):
+    def test_request_asks_for_positions_of_all_routes(self):
         live.get_vehicle_data()
         address = self.tdx.requests[0].full_url
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(address).query)
@@ -337,13 +337,14 @@ class RequestTest(LiveTestCase):
         self.assertGreaterEqual(live.RETRY_SECONDS, 60)
 
     def test_routes_match_the_timetable(self):
-        """即時資料目前只涵蓋停靠大城、芳苑、竹塘的路線。"""
+        """即時資料涵蓋班表中的全部公路客運，路線代碼是 trip_id 的前 7 個字。"""
         rows = timetable.run_query(
-            "SELECT DISTINCT route_name FROM stop_times WHERE town IN (?, ?, ?)",
-            ["大城鄉", "芳苑鄉", "竹塘鄉"],
+            "SELECT DISTINCT left(trip_id, 7) AS route_id FROM stop_times WHERE trip_id LIKE ?",
+            ["THB%"],
         )
-        expected = {"THB" + row["route_name"] for row in rows}
+        expected = {row["route_id"] for row in rows}
         self.assertEqual(set(live.ROUTE_IDS), expected)
+        self.assertEqual(len(live.ROUTE_IDS), len(expected))
 
 
 def make_row(sub_route, stop, status=0, seconds=None, sent="2026-12-26T14:00:00+08:00"):
@@ -387,7 +388,8 @@ class ArrivalTest(unittest.TestCase):
 
     def test_covered_routes(self):
         self.assertTrue(live.is_covered("THB6738A1"))
-        self.assertFalse(live.is_covered("THB629001"))
+        self.assertTrue(live.is_covered("THB629001"))
+        self.assertFalse(live.is_covered("CHA001601"))
 
 
 def make_vehicle(plate="A", time="14:00:00", **changes):

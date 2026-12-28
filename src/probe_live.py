@@ -61,8 +61,8 @@ MAX_COUNTS = {"n1": 2, "a1": 10}
 # 比預定的 60 秒快取稍長，用來觀察資料多久更新一次
 SECONDS_BETWEEN_PROBES = 65
 
-# 班表已擴展到全縣，實測仍只查停靠這三鄉的 12 條路線
-TOWN_CONDITION = "town IN ('大城鄉', '芳苑鄉', '竹塘鄉')"
+# 只查班表中的公路客運，與 live.py 的 ROUTE_IDS 相同；市區公車是另一支 API
+ROUTE_CONDITION = "trip_id LIKE 'THB%'"
 
 STATUS_NAMES = {
     0: "正常",
@@ -88,12 +88,12 @@ def get_route_ids():
     names = {
         row[0]
         for row in run_timetable_query(
-            f"SELECT DISTINCT route_name FROM stop_times WHERE {TOWN_CONDITION}"
+            f"SELECT DISTINCT route_name FROM stop_times WHERE {ROUTE_CONDITION}"
         )
     }
-    path = RAW_DIR / "intercity_stops.json"
+    path = RAW_DIR / "intercity_stops_county.json"
     if not path.exists():
-        raise DownloadError("找不到 data/raw/intercity_stops.json")
+        raise DownloadError("找不到 data/raw/intercity_stops_county.json")
     rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
     routes = {
         row["RouteUID"]: row["RouteName"]["Zh_tw"]
@@ -150,14 +150,15 @@ def print_routes(rows, route_ids):
 
 
 def print_stop_match(rows):
-    """檢查三鄉站牌有多少出現在即時資料中。"""
+    """檢查各鄉鎮市的公路客運站牌有多少出現在即時資料中。"""
     stops = run_timetable_query(
-        f"SELECT DISTINCT town, stop_uid FROM stop_times WHERE {TOWN_CONDITION}"
+        "SELECT DISTINCT town, stop_uid FROM stop_times "
+        f"WHERE {ROUTE_CONDITION} AND town IS NOT NULL"
     )
     live_stops = {row.get("StopUID") for row in rows}
     total = Counter(town for town, _ in stops)
     found = Counter(town for town, stop_uid in stops if stop_uid in live_stops)
-    print("三鄉站牌出現在即時資料中的數量：")
+    print("各鄉鎮市站牌出現在即時資料中的數量：")
     for town in sorted(total):
         print(f"  {town}：{found[town]}／{total[town]}")
 
