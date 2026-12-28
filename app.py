@@ -35,32 +35,67 @@ VIEW_HEART = "鄉鎮心跳"
 VIEW_PROFILE = "鄉鎮病歷"
 VIEW_MAP = "服務範圍地圖"
 
-# 頁面最上方的四個按鈕要放進手機寬度，所以縮小左右留白
-VIEW_CSS = """
-.view-buttons { max-width: 100%; }
-.view-buttons .v-btn { flex: 1 1 auto; min-width: 0 !important; padding: 0 6px !important; letter-spacing: 0; }
+# 頁面的外觀：灰底、白色卡片，標題列用深藍色配琥珀色。
+# 選擇器前面加上 .page，才能蓋過 Vuetify 的預設樣式
+THEME_CSS = """
+.page.v-sheet { background: #f3f4f6; min-height: 100vh; }
+/* Solara 會在元件外面自動加一層白底，也要改成透明 */
+.page .v-sheet.clear, .page .page-body > .v-sheet:not(.card) { background: transparent; }
+.page .main-button { background: #10151c !important; color: #f5f0e6 !important; }
+.page .hero { background: #10151c; color: #f5f0e6; padding: 24px 32px 16px; border-radius: 0; }
+.page .hero-title { font-size: 32px; font-weight: 700; line-height: 1.4; }
+.page .hero-note { color: #b4bac4; font-size: 14px; line-height: 1.6; }
+.page .card { background: white; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px 24px; }
+.page .card-title { font-size: 20px; font-weight: 700; color: #111827; }
+.page .note { color: #5b6472; font-size: 14px; line-height: 1.6; }
+.page .bus-card { border: 1px solid #e5e7eb; border-left: 5px solid #f2b544; border-radius: 8px; padding: 12px 16px; }
+.page .live-card { border-left: 5px solid #1976d2; }
+
+/* 四個頁面按鈕：要放進手機寬度，所以縮小左右留白 */
+.page .view-buttons { max-width: 100%; background: transparent; }
+.page .view-buttons .v-btn {
+    flex: 1 1 auto; min-width: 0 !important; padding: 0 6px !important; letter-spacing: 0;
+    background: transparent; color: #d5d9e0; border-radius: 8px !important;
+}
+.page .view-buttons .v-btn--active { background: #f2b544; color: #10151c; font-weight: 700; }
+@media (max-width: 599px) {
+    .page .hero { padding: 16px 16px 12px; }
+    .page .hero-title { font-size: 26px; }
+    .page .card { padding: 16px; }
+}
 """
 
-# 依螢幕寬度調整版面：手機單欄，平板略為加寬，電腦上的「鄉鎮心跳」與「服務範圍地圖」改成雙欄。
+# 依螢幕寬度調整版面：頁面與螢幕等寬，手機和平板是單欄，電腦是雙欄。
 # minmax(0, …) 讓欄位可以縮小，圖表才不會把頁面撐寬
 LAYOUT_CSS = """
-.page { max-width: 560px; margin: 0 auto !important; padding: 16px; }
-.two-columns { display: flex; flex-direction: column; gap: 12px; }
-@media (min-width: 600px) {
-    .page { max-width: 720px; }
+.page { width: 100%; }
+.page-body { padding: 16px 32px 32px; }
+.two-columns { display: flex; flex-direction: column; gap: 16px; }
+.sections { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 599px) {
+    .page-body { padding: 12px 8px 24px; }
 }
 @media (min-width: 960px) {
-    .page-wide { max-width: 1100px; }
-    .two-columns { display: grid; column-gap: 32px; align-items: start; }
+    .two-columns { display: grid; align-items: start; }
     .heart-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .profile-layout { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+    .home-layout, .map-layout { grid-template-rows: auto 1fr; }
+    .home-layout {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        grid-template-areas: "controls results" "details results";
+    }
     .map-layout {
         grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-        grid-template-rows: auto 1fr;
         grid-template-areas: "figure controls" "figure details";
     }
-    .map-controls { grid-area: controls; }
-    .map-figure { grid-area: figure; }
-    .map-details { grid-area: details; }
+    .area-controls { grid-area: controls; }
+    .area-results { grid-area: results; }
+    .area-figure { grid-area: figure; }
+    .area-details { grid-area: details; }
+}
+/* 「鄉鎮病歷」的表格要夠寬才排兩欄，否則文字會擠在一起 */
+@media (min-width: 1200px) {
+    .sections { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 """
 
@@ -217,6 +252,13 @@ MAP_FILE = Path(__file__).resolve().parent / "data" / "spatial" / "map_layers.ge
 MAP_FEATURES = json.loads(MAP_FILE.read_text(encoding="utf-8"))["features"]
 MAP_STOPS = timetable.list_map_stops()
 
+# 雙欄版面的最小寬度（px），要和 LAYOUT_CSS 的 min-width 相同
+WIDE_SCREEN = 960
+
+# 地圖高度（px）。電腦螢幕較寬，地圖可以畫高一點
+MAP_HEIGHT = 480
+MAP_HEIGHT_WIDE = 680
+
 # 行駛中公車的光標顏色，要和橘色的站牌與服務範圍分得開
 BUS_COLOR = "#0b57d0"
 
@@ -242,9 +284,25 @@ def LiffStatus(liff_id):
     """載入 LIFF SDK 並顯示初始化結果，畫面寫在 liff_status.vue。"""
 
 
+@solara.component_vue("screen_width.vue")
+def ScreenWidth(event_loaded, event_resized):
+    """用瀏覽器的寬度（px）呼叫 event_loaded（剛載入）與 event_resized（寬度改變後）。"""
+
+
 @solara.component_vue("countdown.vue")
 def Countdown(next_ms, next_estimated, last_ms, last_estimated, event_refresh):
     """在瀏覽器倒數，並定時呼叫 event_refresh，畫面寫在 countdown.vue。"""
+
+
+@solara.component
+def Chart(figure, dependencies):
+    """放一張 Plotly 圖，寬度跟著螢幕變。dependencies 改變時更新圖的內容。"""
+    width, set_width = solara.use_state(0)
+    # 寬度設 0 再撐到 100%，圖才不會把整個頁面撐寬，超出手機畫面
+    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
+        ScreenWidth(event_loaded=lambda value: None, event_resized=set_width)
+        # Plotly 更新過內容後會固定寬度，不再跟著視窗縮放。換一個 key，寬度或高度改變時就會重畫
+        solara.FigurePlotly(figure, dependencies=dependencies).key(f"chart-{width}-{figure.layout.height}")
 
 
 def format_time(moment, today):
@@ -355,7 +413,7 @@ def StopSelect(label, stops, value, on_value):
 @solara.component
 def BusCard(title, bus, today):
     """一班車的時刻、時刻類型與路線。"""
-    with solara.Column(gap="0px", style={"padding": "12px 16px", "border": "1px solid #ccc", "border-radius": "8px"}):
+    with solara.Column(gap="0px", classes=["bus-card"]):
         solara.Text(title)
         solara.Text(
             f"{format_time(bus['departure'], today)}（{bus['departure_type']}）",
@@ -441,7 +499,7 @@ def LiveSection(routes, now, use_snapshot, on_use_snapshot):
     # 更新時先保留上一次的結果，畫面才不會每分鐘閃一下
     data = task.value or task.latest
 
-    with solara.Column(gap="4px", style={"padding": "12px 16px", "border": "2px solid #1976d2", "border-radius": "8px"}):
+    with solara.Column(gap="4px", classes=["bus-card", "live-card"]):
         solara.Text("即時到站：車多久會到您的出發站", style={"font-weight": "bold"})
         if task.error:
             solara.Text("即時資料發生錯誤，請參考下方的班表。")
@@ -654,7 +712,7 @@ def add_bus_layer(figure, vehicles):
     )
 
 
-def make_map(day_type, period, focus=WHOLE_COUNTY, vehicles=()):
+def make_map(day_type, period, focus=WHOLE_COUNTY, vehicles=(), height=MAP_HEIGHT):
     """畫出某種日型、某個時段的服務範圍地圖。
 
     focus 是全縣或要放大的鄉鎮市，vehicles 是要畫在最上層的公車。
@@ -676,7 +734,7 @@ def make_map(day_type, period, focus=WHOLE_COUNTY, vehicles=()):
     figure.update_xaxes(visible=False)
     figure.update_yaxes(visible=False, scaleanchor="x", scaleratio=1 / math.cos(math.radians(middle_lat)))
     figure.update_layout(
-        autosize=True, height=480, margin={"l": 0, "r": 0, "t": 0, "b": 0},
+        autosize=True, height=height, margin={"l": 0, "r": 0, "t": 0, "b": 0},
         plot_bgcolor="white",
         # 關閉拖曳，手機上滑過地圖時才能繼續捲動頁面
         dragmode=False,
@@ -741,13 +799,14 @@ def BusPanel(data, error, shown_count, total_count):
 
 
 @solara.component
-def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh):
+def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
     """服務範圍地圖：切換鄉鎮市、日型與時段，並列出各鄉鎮市的比例。可以加上行駛中的公車。"""
     focus, set_focus = solara.use_state(WHOLE_COUNTY)
     day_type, set_day_type = solara.use_state(DAY_TYPES[0])
     period, set_period = solara.use_state(PERIODS[0])
     rows = timetable.list_service_areas(day_type)
     show_buses, set_show_buses = solara.use_state(False)
+    height = MAP_HEIGHT_WIDE if screen_width >= WIDE_SCREEN else MAP_HEIGHT
 
     # 開關關閉時不取得資料，節省 TDX 額度。now 每分鐘改變一次，才會重新取得
     task = solara.lab.use_task(
@@ -760,23 +819,21 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh):
     vehicles = get_shown_vehicles(data, now)
     shown = keep_in_map(vehicles, focus)
     figure = solara.use_memo(
-        lambda: make_map(day_type, period, focus, shown), [day_type, period, focus, shown]
+        lambda: make_map(day_type, period, focus, shown, height), [day_type, period, focus, shown, height]
     )
 
-    solara.Text("入夜後，還有多少土地在公車站附近？", style={"font-size": "20px", "font-weight": "bold"})
-    solara.Text("橘色是有車停靠的站牌周圍 500 公尺。入夜後指 19:00 以後。")
     # 手機上由上往下是選項、地圖、比例表；電腦上地圖在左，其他在右
     with solara.Div(classes=["two-columns", "map-layout"]):
-        with solara.Column(classes=["map-controls"]):
+        with solara.Column(classes=["card", "area-controls"]):
+            solara.Text("入夜後，還有多少土地在公車站附近？", classes=["card-title"])
+            solara.Text("橘色是有車停靠的站牌周圍 500 公尺。入夜後指 19:00 以後。")
             solara.Select("顯示範圍", values=[WHOLE_COUNTY] + TOWNS, value=focus, on_value=set_focus)
             solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
             solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
-        with solara.Column(classes=["map-figure"]):
-            # 寬度設 0 再撐到 100%，地圖才不會把整個頁面撐寬，超出手機畫面
-            with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
-                solara.FigurePlotly(figure, dependencies=[day_type, period, focus, shown])
+        with solara.Column(classes=["card", "area-figure"]):
+            Chart(figure, dependencies=[day_type, period, focus, shown, height])
 
-        with solara.Column(classes=["map-details"]):
+        with solara.Column(classes=["card", "area-details"]):
             solara.Switch(label="顯示行駛中的公車（部分路線）", value=show_buses, on_value=set_show_buses)
             if show_buses:
                 # 沒有要倒數，只借用它每分鐘更新一次；關閉開關或頁面就停止
@@ -789,12 +846,14 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh):
                     solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
 
             solara.Markdown(f"**{day_type}服務範圍占各鄉鎮市面積的比例**（入夜後比例低的排前面）\n\n" + make_area_table(rows))
-    solara.Text(
-        f"服務範圍依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
-        "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、內政部鄉鎮市區界線（1140318）、"
-        "彰化縣政府主計處面積（2025 年 12 月）"
-    )
-    solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)
+    with solara.Column(classes=["card"]):
+        solara.Text(
+            f"服務範圍依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
+            "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、內政部鄉鎮市區界線（1140318）、"
+            "彰化縣政府主計處面積（2025 年 12 月）",
+            classes=["note"],
+        )
+        solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)
 
 
 def make_heartbeat_line(minutes):
@@ -973,9 +1032,7 @@ def HeartComparison(trips_by_town, counts, now, expired):
             TownHeart(town, trips, beating, status)
 
     figure = make_heartbeat_figure(trips_by_town, now_minutes)
-    # 寬度設 0 再撐到 100%，圖才不會把整個頁面撐寬，超出手機畫面
-    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
-        solara.FigurePlotly(figure, dependencies=[today, now_minutes, list(trips_by_town)])
+    Chart(figure, dependencies=[today, now_minutes, list(trips_by_town)])
     solara.Text("每一次跳動是一班車，平的地方就是沒有車。同一分鐘的班次會疊在一起。點選跳動可以看路線。")
 
     for town, trips in trips_by_town.items():
@@ -990,11 +1047,10 @@ def HeartComparison(trips_by_town, counts, now, expired):
 @solara.component
 def TownRanking(counts, metric, on_metric, selected, today):
     """26 個鄉鎮市的班次長條圖。"""
-    solara.Text("全縣 26 個鄉鎮市比較", style={"font-size": "20px", "font-weight": "bold"})
+    solara.Text("全縣 26 個鄉鎮市比較", classes=["card-title"])
     solara.ToggleButtonsSingle(value=metric, values=[METRIC_RATE, METRIC_COUNT], on_value=on_metric)
     figure = make_ranking_figure(counts, metric, selected)
-    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
-        solara.FigurePlotly(figure, dependencies=[today, metric, selected])
+    Chart(figure, dependencies=[today, metric, selected])
     solara.Text("橘色是上面正在比較的鄉鎮市。")
     untimed = describe_untimed(counts)
     if untimed:
@@ -1016,14 +1072,6 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
         # 超過上限時，保留最後選的幾個
         set_towns(values[-MAX_HEART_TOWNS:])
 
-    solara.Text("今天，每個鄉鎮市的心跳有多快？", style={"font-size": "20px", "font-weight": "bold"})
-    solara.Text(
-        f"{today.month}/{today.day}（{WEEKDAYS[today.weekday()]}）停靠各鄉鎮市的班次。"
-        "依人口換算，每千人的班次越多，心跳得越快。"
-    )
-    if timetable.has_suspension(today):
-        solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
-
     # 沒有要倒數，只借用它每分鐘更新一次「現在」；頁面關閉就停止
     Countdown(
         next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
@@ -1032,7 +1080,14 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
     solara.Style(HEART_CSS)
     # 手機上由上往下排；電腦上左邊比較選定的鄉鎮市，右邊是全縣排名
     with solara.Div(classes=["two-columns", "heart-layout"]):
-        with solara.Column():
+        with solara.Column(classes=["card"]):
+            solara.Text("今天，每個鄉鎮市的心跳有多快？", classes=["card-title"])
+            solara.Text(
+                f"{today.month}/{today.day}（{WEEKDAYS[today.weekday()]}）停靠各鄉鎮市的班次。"
+                "依人口換算，每千人的班次越多，心跳得越快。"
+            )
+            if timetable.has_suspension(today):
+                solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
             solara.SelectMultiple(
                 f"選擇要比較的鄉鎮市（最多 {MAX_HEART_TOWNS} 個）", values=towns, all_values=TOWNS, on_value=choose_towns,
             )
@@ -1040,15 +1095,17 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
                 HeartComparison(trips_by_town, counts, now, expired)
             else:
                 solara.Info("請至少選擇一個鄉鎮市。")
-        with solara.Column():
+        with solara.Column(classes=["card"]):
             TownRanking(counts, metric, set_metric, towns, today)
 
-    solara.Text(
-        f"依班表計算，不是即時資料｜班表日期：{data_date}｜"
-        "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、"
-        "彰化縣政府主計處人口（2025 年 12 月底）"
-    )
-    solara.Markdown("### 心跳圖使用限制\n" + HEART_LIMITS)
+    with solara.Column(classes=["card"]):
+        solara.Text(
+            f"依班表計算，不是即時資料｜班表日期：{data_date}｜"
+            "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、"
+            "彰化縣政府主計處人口（2025 年 12 月底）",
+            classes=["note"],
+        )
+        solara.Markdown("### 心跳圖使用限制\n" + HEART_LIMITS)
 
 
 def get_town_values(today):
@@ -1151,9 +1208,7 @@ def ProfileHeart(town, trips, untimed_count, now):
     """鄉鎮病歷的心電圖與最晚一班。"""
     now_minutes = now.hour * 60 + now.minute
     figure = make_heartbeat_figure({town: trips}, now_minutes, height=170)
-    # 寬度設 0 再撐到 100%，圖才不會把整個頁面撐寬，超出手機畫面
-    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
-        solara.FigurePlotly(figure, dependencies=[town, now.date(), now_minutes])
+    Chart(figure, dependencies=[town, now.date(), now_minutes])
     if trips:
         last = trips[-1]
         solara.Text(f"最晚一班：{format_trip_time(last)}，{last['sub_route_name']} 往{last['destination']}")
@@ -1183,50 +1238,56 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
         event_refresh=lambda *_: on_refresh(),
     )
     solara.Style(HEART_CSS)
-    solara.Text("這個鄉鎮市，過得怎麼樣？", style={"font-size": "20px", "font-weight": "bold"})
-    solara.Select("選擇鄉鎮市", values=TOWNS, value=town, on_value=set_town)
-    solara.Select("和誰對照？", values=[NO_COMPARE] + TOWNS, value=chosen, on_value=set_chosen)
+    # 手機上由上往下排；電腦上左邊是基本資料與心跳，右邊是各段落的表格
+    with solara.Div(classes=["two-columns", "profile-layout"]):
+        with solara.Column(gap="16px", classes=["clear"]):
+            with solara.Column(classes=["card"]):
+                solara.Text("這個鄉鎮市，過得怎麼樣？", classes=["card-title"])
+                solara.Select("選擇鄉鎮市", values=TOWNS, value=town, on_value=set_town)
+                solara.Select("和誰對照？", values=[NO_COMPARE] + TOWNS, value=chosen, on_value=set_chosen)
 
-    with solara.Div(style={"display": "flex", "gap": "12px", "align-items": "center"}):
-        # 班表過期後，不再判斷現在有沒有車
-        heart_style = get_heart_style(row["trip_rate"], beating and not expired)
-        solara.Div(children=["♥"], classes=["town-heart"], style=heart_style)
-        with solara.Column(gap="0px"):
-            solara.Text(f"{town}　{row['median_age']:.1f} 歲", style={"font-size": "24px", "font-weight": "bold"})
-            solara.Text(f"{row['population']:,} 人，{describe_weight(row['population_change'])}")
-    solara.Text(
-        f"年齡：{describe_rank(values, town, 'median_age', '由高到低', True)}｜"
-        f"體重：{describe_rank(values, town, 'population_change', '減幅由大到小', False)}",
-        style={"font-size": "13px", "color": "#666"},
-    )
-    if compare:
-        other = values[compare]
-        solara.Text(
-            f"對照：{compare} {other['median_age']:.1f} 歲，{other['population']:,} 人，"
-            f"{describe_weight(other['population_change'])}"
-        )
+                with solara.Div(style={"display": "flex", "gap": "12px", "align-items": "center"}):
+                    # 班表過期後，不再判斷現在有沒有車
+                    heart_style = get_heart_style(row["trip_rate"], beating and not expired)
+                    solara.Div(children=["♥"], classes=["town-heart"], style=heart_style)
+                    with solara.Column(gap="0px"):
+                        solara.Text(f"{town}　{row['median_age']:.1f} 歲", style={"font-size": "24px", "font-weight": "bold"})
+                        solara.Text(f"{row['population']:,} 人，{describe_weight(row['population_change'])}")
+                solara.Text(
+                    f"年齡：{describe_rank(values, town, 'median_age', '由高到低', True)}｜"
+                    f"體重：{describe_rank(values, town, 'population_change', '減幅由大到小', False)}",
+                    style={"font-size": "13px", "color": "#666"},
+                )
+                if compare:
+                    other = values[compare]
+                    solara.Text(
+                        f"對照：{compare} {other['median_age']:.1f} 歲，{other['population']:,} 人，"
+                        f"{describe_weight(other['population_change'])}"
+                    )
+                solara.Button(f"查{town}的今晚末班車", classes=["main-button"], on_click=lambda: on_find_bus(town))
+            with solara.Column(classes=["card"]):
+                solara.Text("心跳", classes=["card-title"])
+                if timetable.has_suspension(today):
+                    solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
+                ProfileHeart(town, trips, untimed, now)
+                ProfileTable(HEART_ROWS, values, town, compare)
+                solara.Text(f"班次與服務範圍依班表計算，不是即時資料｜班表日期：{data_date}")
+        with solara.Div(classes=["sections"]):
+            for title, rows in PROFILE_SECTIONS.items():
+                with solara.Column(classes=["card"]):
+                    solara.Text(title, classes=["card-title"])
+                    ProfileTable(rows, values, town, compare)
+                    if title == "童年":
+                        if row["schools"] != row["schools_before"]:
+                            solara.Text(f"{town}有學生的國小，5 年前是 {row['schools_before']} 所。")
+                        if town in SCHOOL_NOTES:
+                            solara.Text(SCHOOL_NOTES[town])
+                    if title == "天黑以後" and town in POLICE_NOTES:
+                        solara.Text(f"{POLICE_NOTES[town]}自 2026 年 8 月 1 日起，每日午夜至上午 8 時不駐警，仍可撥 110。")
 
-    solara.Markdown("### 心跳")
-    if timetable.has_suspension(today):
-        solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
-    ProfileHeart(town, trips, untimed, now)
-    ProfileTable(HEART_ROWS, values, town, compare)
-    solara.Text(f"班次與服務範圍依班表計算，不是即時資料｜班表日期：{data_date}")
-
-    for title, rows in PROFILE_SECTIONS.items():
-        solara.Markdown(f"### {title}")
-        ProfileTable(rows, values, town, compare)
-        if title == "童年":
-            if row["schools"] != row["schools_before"]:
-                solara.Text(f"{town}有學生的國小，5 年前是 {row['schools_before']} 所。")
-            if town in SCHOOL_NOTES:
-                solara.Text(SCHOOL_NOTES[town])
-        if title == "天黑以後" and town in POLICE_NOTES:
-            solara.Text(f"{POLICE_NOTES[town]}自 2026 年 8 月 1 日起，每日午夜至上午 8 時不駐警，仍可撥 110。")
-
-    solara.Button(f"查{town}的今晚末班車", color="primary", on_click=lambda: on_find_bus(town))
-    solara.Markdown("### 資料來源與時間\n" + PROFILE_SOURCES.format(clinic_date=row["clinic_date"], data_date=data_date))
-    solara.Markdown("### 鄉鎮病歷使用限制\n" + PROFILE_LIMITS)
+    with solara.Column(classes=["card"]):
+        solara.Markdown("### 資料來源與時間\n" + PROFILE_SOURCES.format(clinic_date=row["clinic_date"], data_date=data_date))
+        solara.Markdown("### 鄉鎮病歷使用限制\n" + PROFILE_LIMITS)
 
 
 @solara.component
@@ -1237,7 +1298,10 @@ def DataSource(data_date, expired):
             f"班表已過期（資料超過 {timetable.MAX_DATA_AGE_DAYS} 天），已停止倒數。"
             "以下時刻僅供參考，請向業者確認。"
         )
-    solara.Text(f"依班表計算｜來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表｜資料日期：{data_date}")
+    solara.Text(
+        f"依班表計算｜來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表｜資料日期：{data_date}",
+        classes=["hero-note"],
+    )
 
 
 @solara.component
@@ -1247,6 +1311,8 @@ def Page():
     origin, set_origin = solara.use_state(None)
     view, set_view = solara.use_state(VIEW_HOME)
     use_snapshot, set_use_snapshot = solara.use_state(False)
+    # 一打開網頁就取得寬度，切換到地圖時才能直接用正確的高度畫，不必重畫
+    screen_width, set_screen_width = solara.use_state(0)
     # 數字加 1 就會重新執行 Page，用新的時間再算一次
     _, set_refresh_count = solara.use_state(0)
 
@@ -1271,41 +1337,45 @@ def Page():
     expired = timetable.is_expired(data_date, now.date())
 
     solara.Title("你的家鄉，今晚幾點斷線？")
-    page_classes = ["page", "page-wide"] if view in (VIEW_HEART, VIEW_MAP) else ["page"]
-    solara.Style(LAYOUT_CSS)
-    with solara.Column(gap="12px", classes=page_classes):
-        solara.Text(
-            "你的家鄉，今晚幾點斷線？",
-            style={"font-size": "26px", "font-weight": "bold", "line-height": "1.4"},
-        )
-        solara.Text("查詢彰化縣 26 個鄉鎮市的回家末班車。")
-        DataSource(data_date, expired)
-
-        solara.Style(VIEW_CSS)
-        solara.ToggleButtonsSingle(
-            value=view, values=[VIEW_HOME, VIEW_HEART, VIEW_PROFILE, VIEW_MAP], on_value=set_view,
-            classes=["view-buttons"],
-        )
-        if view == VIEW_MAP:
-            ServiceMap(now, use_snapshot, set_use_snapshot, on_refresh=refresh)
-        elif view == VIEW_HEART:
-            TownHeartbeats(now, data_date, expired, on_refresh=refresh)
-        elif view == VIEW_PROFILE:
-            TownProfile(now, data_date, expired, town, on_find_bus=find_bus, on_refresh=refresh)
-        else:
-            solara.Select("1. 家鄉在哪個鄉鎮市？", values=TOWNS, value=town, on_value=choose_town)
-            if town:
-                StopSelect("2. 在哪一站下車？", timetable.list_home_stops(town), home, choose_home)
-            if home:
-                StopSelect("3. 從哪一站出發？", timetable.list_origin_stops(home), origin, set_origin)
-            if origin:
-                LiveArrivals(origin, home, now, use_snapshot, set_use_snapshot)
-                BusResult(
-                    timetable.find_buses(origin, home, now),
-                    now,
-                    expired,
-                    on_refresh=refresh,
-                )
-
-            solara.Markdown("### 使用限制\n" + LIMITS)
-        LiffStatus(liff_id=LIFF_ID)
+    solara.Style(THEME_CSS + LAYOUT_CSS)
+    with solara.Column(gap="0px", classes=["page"]):
+        with solara.Column(gap="8px", classes=["hero"]):
+            solara.Text("你的家鄉，今晚幾點斷線？", classes=["hero-title"])
+            solara.Text("查詢彰化縣 26 個鄉鎮市的回家末班車。")
+            DataSource(data_date, expired)
+            solara.ToggleButtonsSingle(
+                value=view, values=[VIEW_HOME, VIEW_HEART, VIEW_PROFILE, VIEW_MAP], on_value=set_view,
+                classes=["view-buttons"],
+            )
+        ScreenWidth(event_loaded=set_screen_width, event_resized=set_screen_width)
+        with solara.Column(gap="16px", classes=["page-body", "clear"]):
+            if view == VIEW_MAP:
+                ServiceMap(now, use_snapshot, set_use_snapshot, on_refresh=refresh, screen_width=screen_width)
+            elif view == VIEW_HEART:
+                TownHeartbeats(now, data_date, expired, on_refresh=refresh)
+            elif view == VIEW_PROFILE:
+                TownProfile(now, data_date, expired, town, on_find_bus=find_bus, on_refresh=refresh)
+            else:
+                # 手機上由上往下是選單、結果、使用限制；電腦上結果在右邊
+                with solara.Div(classes=["two-columns", "home-layout"]):
+                    with solara.Column(classes=["card", "area-controls"]):
+                        solara.Text("今晚要回哪裡？", classes=["card-title"])
+                        solara.Select("1. 家鄉在哪個鄉鎮市？", values=TOWNS, value=town, on_value=choose_town)
+                        if town:
+                            StopSelect("2. 在哪一站下車？", timetable.list_home_stops(town), home, choose_home)
+                        if home:
+                            StopSelect("3. 從哪一站出發？", timetable.list_origin_stops(home), origin, set_origin)
+                    with solara.Column(classes=["card", "area-results"]):
+                        if origin:
+                            LiveArrivals(origin, home, now, use_snapshot, set_use_snapshot)
+                            BusResult(
+                                timetable.find_buses(origin, home, now),
+                                now,
+                                expired,
+                                on_refresh=refresh,
+                            )
+                        else:
+                            solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
+                    with solara.Column(classes=["card", "area-details"]):
+                        solara.Markdown("### 使用限制\n" + LIMITS)
+            LiffStatus(liff_id=LIFF_ID)

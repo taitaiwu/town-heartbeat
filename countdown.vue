@@ -1,9 +1,9 @@
 <!-- 倒數計時。計時在使用者的瀏覽器執行，頁面關閉就停止，伺服器不必輪詢 -->
 <template>
   <div>
-    <div v-if="last_ms" style="padding: 16px; border-radius: 8px; background: #263238; color: #fff;">
+    <div v-if="last_ms" style="padding: 16px; border-radius: 8px; background: #10151c; color: #f5f0e6;">
       <div>距離斷線還有</div>
-      <div style="font-size: 32px; font-weight: bold; line-height: 1.4;">{{ remainingText(last_ms, last_estimated) }}</div>
+      <div style="font-size: 40px; font-weight: bold; line-height: 1.4; color: #f2b544;">{{ remainingText(last_ms, last_estimated) }}</div>
       <div v-if="next_ms === last_ms">下一班就是末班車</div>
       <div v-else>下一班車：{{ remainingText(next_ms, next_estimated) }}</div>
     </div>
