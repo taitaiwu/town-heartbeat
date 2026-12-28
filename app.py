@@ -298,24 +298,24 @@ def list_sub_routes():
 SUB_ROUTES = list_sub_routes()
 
 
-@solara.component_vue("liff_status.vue")
+@solara.component_vue("components/liff_status.vue")
 def LiffStatus(liff_id):
-    """載入 LIFF SDK 並顯示初始化結果，畫面寫在 liff_status.vue。"""
+    """載入 LIFF SDK 並顯示初始化結果，畫面寫在 components/liff_status.vue。"""
 
 
-@solara.component_vue("screen_width.vue")
+@solara.component_vue("components/screen_width.vue")
 def ScreenWidth(event_loaded, event_resized):
     """用瀏覽器的寬度（px）呼叫 event_loaded（剛載入）與 event_resized（寬度改變後）。"""
 
 
-@solara.component_vue("countdown.vue")
+@solara.component_vue("components/countdown.vue")
 def Countdown(next_ms, next_estimated, last_ms, last_estimated, event_refresh):
-    """在瀏覽器倒數，並定時呼叫 event_refresh，畫面寫在 countdown.vue。"""
+    """在瀏覽器倒數，並定時呼叫 event_refresh，畫面寫在 components/countdown.vue。"""
 
 
-@solara.component_vue("bus_map.vue")
+@solara.component_vue("components/bus_map.vue")
 def BusMap(areas, towns, stops, names, show_base, bounds, buses, height, color, event_refresh, event_failed):
-    """有街道底圖、公車連續移動的地圖，畫面與動畫寫在 bus_map.vue。"""
+    """有街道底圖、公車連續移動的地圖，畫面與動畫寫在 components/bus_map.vue。"""
 
 
 @solara.component
@@ -822,7 +822,7 @@ def get_refresh_seconds(data, now):
 
 
 def make_bus_data(data, now):
-    """組成 bus_map.vue 需要的公車資料，時間一律換成毫秒。"""
+    """組成 components/bus_map.vue 需要的公車資料，時間一律換成毫秒。"""
     frames = data["frames"] if data else []
     is_snapshot = data is not None and data["kind"] == live.KIND_SNAPSHOT
     replay = None
