@@ -430,6 +430,16 @@ class DirectRouteTest(unittest.TestCase):
     def test_unknown_stop(self):
         self.assertEqual(timetable.list_direct_routes("不存在", "西港"), [])
 
+    def test_ride_ranges_cover_the_direct_routes(self):
+        """每條直達路線都要有站序，出發站在家鄉站之前。鹿港到頂見口缺少時刻，也要查得到。"""
+        for origin, home in (("二林轉運站", "西港"), ("鹿港乘車處", "頂見口")):
+            ranges = timetable.list_ride_ranges(origin, home)
+            expected = {row["sub_route_uid"] for row in timetable.list_direct_routes(origin, home)}
+            self.assertEqual({row["sub_route_uid"] for row in ranges}, expected)
+            for row in ranges:
+                self.assertLess(row["origin_sequence"], row["home_sequence"])
+        self.assertEqual(timetable.list_ride_ranges("不存在", "西港"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

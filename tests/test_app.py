@@ -303,7 +303,7 @@ class LivePanelTest(unittest.TestCase):
             self.assertIn(expected, text)
         self.assertNotIn("快照", text)
 
-    def test_snapshot_uses_its_own_time_and_is_labelled(self):
+    def test_snapshot_uses_its_own_time_and_is_lanoticeed(self):
         text = self.show(self.make_data(live.KIND_SNAPSHOT), self.NOW + timedelta(days=3))
         self.assertIn("資料種類：快照", text)
         self.assertIn("請勿用來搭車", text)
@@ -366,6 +366,155 @@ class LiveArrivalsTest(unittest.TestCase):
     def test_unexpected_error_does_not_break_the_page(self):
         box = self.show("二林轉運站", "西港", RuntimeError("測試錯誤"))
         self.wait_for(box, "即時資料發生錯誤")
+
+
+class ArrivalAlertTest(unittest.TestCase):
+    """檢查「快到站時提醒我」。不會呼叫 TDX，也不會真的傳送。"""
+
+    NOW = taiwan_time(MONDAY, 18, 30)
+
+    def setUp(self):
+        self.ride = timetable.list_ride_ranges("二林轉運站", "西港")[0]
+        self.answer = self.make_data(8, 12)
+        self.now = self.NOW
+        self.calls = 0
+        for target, name, fake in (
+            (live, "get_live_data", self.fake_get), (timetable, "get_taiwan_now", lambda: self.now),
+        ):
+            patcher = patch.object(target, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_get(self, use_snapshot=False):
+        self.calls += 1
+        return self.answer
+
+    def make_data(self, stops, minutes, kind=live.KIND_LIVE, now=NOW, plate="517-U8"):
+        row = {
+            "SubRouteUID": self.ride["sub_route_uid"], "StopUID": "X", "PlateNumb": plate, "StopStatus": 0,
+            "StopSequence": self.ride["home_sequence"], "StopCountDown": stops,
+            "EstimateTime": minutes * 60, "SrcTransTime": now.isoformat(),
+        }
+        return live.make_result(kind, [row], now)
+
+    def show(self, origin="二林轉運站", home="西港"):
+        box, rc = solara.render(app.ArrivalAlert(origin, home, False), handle_error=False)
+        self.addCleanup(rc.close)
+        return box
+
+    def get_notice(self, box):
+        return next((item for item in list_widgets(box) if hasattr(item, "alert") and hasattr(item, "timer")), None)
+
+    def wait_until(self, check):
+        """資料在背景取得，最多等 5 秒。"""
+        for _ in range(100):
+            if check():
+                return
+            time.sleep(0.05)
+        self.fail("等不到預期的畫面")
+
+    def choose(self, box, label, value):
+        next(item for item in list_widgets(box) if getattr(item, "label", None) == label).v_model = value
+
+    def turn_on(self, box):
+        next(item for item in list_widgets(box) if getattr(item, "label", None) == "快到站時提醒我").v_model = True
+
+    def start(self, rule):
+        box = self.show()
+        self.turn_on(box)
+        self.wait_until(lambda: "517-U8" in str([getattr(item, "items", "") for item in list_widgets(box)]))
+        self.choose(box, "您搭的是哪一輛？請核對車牌", app.get_bus_label(
+            {"sub_route_uid": self.ride["sub_route_uid"], "plate": "517-U8"}
+        ))
+        self.choose(box, "什麼時候提醒？", rule)
+        return box
+
+    def update(self, box, answer, now):
+        """模擬瀏覽器計時到了，取得下一份資料。"""
+        self.answer, self.now = answer, now
+        calls, notice = self.calls, self.get_notice(box)
+        notice._handle_custom_msg({"event": "refresh", "data": None}, [])
+        self.wait_until(lambda: self.calls > calls and not self.is_loading(box))
+
+    def is_loading(self, box):
+        return self.get_notice(box).timer["ms"] == live.CACHE_SECONDS * 1000
+
+    def get_message(self, box):
+        texts = [item.text for item in list_widgets(box) if hasattr(item, "liff_ids")]
+        return texts[0] if texts else None
+
+    def test_nothing_is_loaded_until_switched_on(self):
+        box = self.show()
+        time.sleep(0.2)
+        self.assertEqual(self.calls, 0)
+        self.assertIsNone(self.get_notice(box))
+
+    def test_uncovered_route_has_no_switch(self):
+        self.assertNotIn("快到站時提醒我", str([getattr(i, "label", "") for i in list_widgets(self.show("C119軍機公園", "孔子廟"))]))
+
+    def test_alert_by_stops(self):
+        box = self.start("前 3 站")
+        self.assertEqual(self.get_notice(box).alert, app.ALERT_WAITING)
+        self.assertIn("還有 8 站", get_text(box))
+        self.assertIsNone(self.get_message(box))
+
+        notice = self.get_notice(box)
+        later = self.NOW + timedelta(minutes=7)
+        self.update(box, self.make_data(3, 5, now=later), later)
+        self.wait_until(lambda: self.get_notice(box).alert == app.ALERT_DUE)
+        self.assertIn("快到西港了", notice.message)
+        self.assertIs(self.get_notice(box), notice)  # 重建元件會讓大字提醒消失
+        message = self.get_message(box)
+        self.assertIn("還有 3 站，約 18:42 到站（即時，資料時間 18:37）", message)
+        self.assertIn("請準備下車", get_text(box))
+
+        # 過站後車子從資料中消失，不再提醒一次，訊息也不寫舊的時刻
+        after = later + timedelta(minutes=6)
+        self.update(box, self.make_data(2, 5, now=after, plate="NEXT"), after)
+        self.assertEqual(self.get_notice(box).alert, app.ALERT_DUE)
+        self.assertEqual(self.get_message(box), "我搭的公車快到西港了。")
+
+    def test_alert_by_minutes(self):
+        box = self.start("大約剩 10 分鐘")
+        self.assertEqual(self.get_notice(box).alert, app.ALERT_WAITING)
+        self.choose(box, "什麼時候提醒？", "大約剩 5 分鐘")
+        later = self.NOW + timedelta(minutes=7)
+        self.update(box, self.make_data(3, 5, now=later), later)
+        self.wait_until(lambda: self.get_notice(box).alert == app.ALERT_DUE)
+
+    def test_bus_disappears_before_the_alert(self):
+        box = self.start("前 1 站（下一站就到，可能來不及）")
+        later = self.NOW + timedelta(minutes=9)
+        self.update(box, self.make_data(2, 5, now=later, plate="NEXT"), later)
+        self.wait_until(lambda: self.get_notice(box).alert == app.ALERT_LOST)
+        self.assertIn("查不到這輛車了", get_text(box))
+        self.assertIsNone(self.get_message(box))
+
+    def test_snapshot_and_old_data_never_alert(self):
+        cases = [
+            (self.make_data(1, 1, kind=live.KIND_SNAPSHOT), "快照"),
+            (self.make_data(1, 1, now=self.NOW - timedelta(minutes=6)), "沒有夠新的即時資料"),
+            (live.make_result(live.KIND_NONE, [], None, "沒有"), "沒有夠新的即時資料"),
+        ]
+        for answer, expected in cases:
+            self.answer = answer
+            box = self.show()
+            self.turn_on(box)
+            self.wait_until(lambda: expected in get_text(box))
+            self.assertEqual(self.get_notice(box).alert, app.ALERT_WAITING)
+
+    def test_checks_earlier_when_minutes_are_close(self):
+        bus = {"arrival": self.NOW + timedelta(minutes=5, seconds=20), "stops_left": 4}
+        data = self.make_data(4, 5)
+        self.assertEqual(app.get_alert_seconds(data, bus, ("minutes", 5), self.NOW), 21)
+        self.assertEqual(app.get_alert_seconds(data, bus, ("stops", 3), self.NOW), 61)
+
+    def test_message_without_arrival_time(self):
+        bus = {"sub_route_uid": self.ride["sub_route_uid"], "stops_left": 3, "arrival": None}
+        text, card = app.make_near_message("西港", bus, self.make_data(3, 5))
+        self.assertIn("還有 3 站（即時", text)
+        self.assertEqual(card["clock"], "")
+        self.assertNotIn("", [part["text"] for part in app.make_flex(card, text)["contents"]["body"]["contents"]])
 
 
 class HelperTest(unittest.TestCase):
@@ -516,7 +665,7 @@ class BusLayerTest(unittest.TestCase):
         self.assertIn("2026-12-28 12:00", text)
         self.assertNotIn("快照，不是現在", text)
 
-    def test_snapshot_uses_its_own_time_and_is_labelled(self):
+    def test_snapshot_uses_its_own_time_and_is_lanoticeed(self):
         data = live.make_result(live.KIND_SNAPSHOT, self.make_rows(), self.NOW)
         text = self.turn_on(self.show(data, self.NOW + timedelta(days=3)), "資料種類：快照")
         self.assertIn("請勿用來搭車", text)

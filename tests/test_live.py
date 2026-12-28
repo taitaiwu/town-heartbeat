@@ -357,6 +357,42 @@ def make_route(sub_route, name, stop):
     return {"sub_route_uid": sub_route, "sub_route_name": name, "operator": "員林客運", "stop_uid": stop}
 
 
+def make_near_row(plate, sequence, countdown, seconds=300, sub_route="A1"):
+    """組成一筆有車牌與剩餘站數的 N1 資料。"""
+    row = make_row(sub_route, f"S{sequence}", 0, seconds)
+    return {**row, "PlateNumb": plate, "StopSequence": sequence, "StopCountDown": countdown}
+
+
+class ApproachTest(unittest.TestCase):
+    """檢查公車離家鄉站還有幾站。家鄉站是第 20 站，出發站是第 10 站。"""
+
+    RANGES = [{"sub_route_uid": "A1", "origin_sequence": 10, "home_sequence": 20}]
+
+    def test_bus_behind_another_bus(self):
+        """家鄉站只有前一輛車的資料時，後一輛要從前面的站換算，而且沒有預估時刻。"""
+        rows = [make_near_row("NEAR", 20, 3), make_near_row("FAR", 15, 1), make_near_row("FAR", 16, 2)]
+        near, far = live.find_approaching(rows, self.RANGES)
+        self.assertEqual((near["plate"], near["stops_left"]), ("NEAR", 3))
+        self.assertEqual(near["arrival"].minute, 5)
+        self.assertEqual((far["plate"], far["stops_left"], far["arrival"]), ("FAR", 6, None))
+
+    def test_same_bus_keeps_the_arrival_time(self):
+        rows = [make_near_row("A", 18, 1), make_near_row("A", 20, 3), make_near_row("A", 19, 2)]
+        for order in (rows, rows[::-1]):
+            buses = live.find_approaching(order, self.RANGES)
+            self.assertEqual(len(buses), 1)
+            self.assertEqual(buses[0]["stops_left"], 3)
+            self.assertIsNotNone(buses[0]["arrival"])
+
+    def test_unrelated_rows_are_ignored(self):
+        rows = [
+            make_near_row("-1", 20, 0), make_near_row("PASSED", 21, 1), make_near_row("BEFORE", 10, 1),
+            make_near_row("OTHER", 20, 1, sub_route="A2"), make_near_row("NOTIME", 20, 1, seconds=None),
+            make_row("A1", "S20", 0, 60),
+        ]
+        self.assertEqual(live.find_approaching(rows, self.RANGES), [])
+
+
 class ArrivalTest(unittest.TestCase):
     """檢查從即時資料挑出各路線的到站時間。"""
 

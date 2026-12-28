@@ -1,7 +1,8 @@
 """查詢 TDX 公路客運的即時資料，管理全站共用的快取與快照模式。
 
 App 只能透過以下兩個函式取得即時資料，不要在其他地方呼叫 TDX：
-    get_live_data()      預估到站（N1），再用 find_arrivals() 挑出某個出發站的到站時間
+    get_live_data()      預估到站（N1），再用 find_arrivals() 挑出某個出發站的到站時間，
+                         或用 find_approaching() 找出每輛車離家鄉站還有幾站
     get_vehicle_data()   車輛位置（A1），再用 find_vehicles() 挑出行駛中的車，
                          或用 find_tracks() 取得每輛車前後幾次的位置，讓光標連續移動
 這裡沒有背景輪詢：有頁面呼叫這兩個函式，而且快取過期時，才會連網。
@@ -59,7 +60,10 @@ ROUTE_IDS = [
 ]
 
 # 只取回頁面用得到的欄位（2026-12-26 實測後刪減）
-LIVE_COLUMNS = "SubRouteUID,StopUID,EstimateTime,StopStatus,SrcTransTime"
+LIVE_COLUMNS = (
+    "SubRouteUID,StopUID,EstimateTime,StopStatus,SrcTransTime,"
+    "PlateNumb,StopSequence,StopCountDown"
+)
 VEHICLE_COLUMNS = (
     "PlateNumb,SubRouteUID,BusPosition,Speed,Azimuth,DutyStatus,BusStatus,GPSTime"
 )
@@ -392,6 +396,45 @@ def sort_key(item):
     if item["status"] != STATUS_UNKNOWN:
         return (1, 0, item["sub_route_name"])
     return (2, 0, item["sub_route_name"])
+
+
+def find_approaching(rows, ranges):
+    """找出正開往家鄉站的車，以及還有幾站，快到的排前面。
+
+    rows 是 get_live_data() 的資料列，ranges 是 timetable.list_ride_ranges() 的結果。
+    回傳的每個 dict：plate、sub_route_uid、stops_left、arrival。
+
+    每一站只有最近一輛車的資料，前面還有別輛車時，家鄉站那一筆就不是這輛車。
+    所以要看出發站之後的每一站，再換算成離家鄉站還有幾站；這時 arrival 是 None。
+    """
+    found = {}
+    for row in rows:
+        plate, countdown = row.get("PlateNumb"), row.get("StopCountDown")
+        sequence, arrival = row.get("StopSequence"), get_arrival_time(row)
+        # 還沒發車的班次，車牌是 -1
+        if plate in (None, "", "-1") or countdown is None or sequence is None or arrival is None:
+            continue
+        for ride in ranges:
+            if ride["sub_route_uid"] != row.get("SubRouteUID"):
+                continue
+            if not ride["origin_sequence"] < sequence <= ride["home_sequence"]:
+                continue
+            bus = {
+                "plate": plate,
+                "sub_route_uid": ride["sub_route_uid"],
+                "stops_left": ride["home_sequence"] - sequence + countdown,
+                "arrival": arrival if sequence == ride["home_sequence"] else None,
+            }
+            old = found.get(plate)
+            # 站數相同時，留下有預估到站時刻的那一筆
+            if old is None or approach_key(bus) < approach_key(old):
+                found[plate] = bus
+    return sorted(found.values(), key=lambda bus: (bus["stops_left"], bus["plate"]))
+
+
+def approach_key(bus):
+    """比較同一輛車的兩筆資料：站數少的優先，其次是有預估時刻的。"""
+    return (bus["stops_left"], bus["arrival"] is None)
 
 
 def is_in_service(row):

@@ -12,6 +12,7 @@
 - `components/countdown.vue`：在瀏覽器倒數的元件
 - `components/bus_map.vue`：有街道底圖的公車地圖（Leaflet），讓公車依 GPS 位置連續移動；無法載入時 `app.py` 改用 Plotly 地圖
 - `components/screen_width.vue`：把瀏覽器寬度告訴 `app.py`，用來決定地圖高度，並在寬度改變時重畫圖表
+- `components/arrival_alert.vue`：「快到站時提醒我」的計時、震動與大字提醒，不發出聲音
 - `components/line_share.vue`：初始化 LIFF，預覽訊息並由使用者選擇聊天室傳給家人；LIFF 分享不可用時改用 LINE 分享連結
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
 - `timetable.py`：讀取班表與空間分析結果、計算下一班車與末班車

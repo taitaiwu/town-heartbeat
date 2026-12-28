@@ -303,6 +303,42 @@ def list_direct_routes(origin, home):
     )
 
 
+def list_ride_ranges(origin, home):
+    """列出直達路線上，出發站與家鄉站各是第幾站，用來計算公車離家鄉站還有幾站。
+
+    不分行駛日，包含缺少時刻的班次。站序與即時資料的 StopSequence 相同（2026-12-28 以快照核對）。
+    環狀路線可能經過出發站好幾次，因此同一條路線可能有多列。
+    """
+    return run_query(
+        """
+        WITH stops AS (
+            SELECT trip_id, stop_name, stop_sequence, boarding FROM stop_times
+            UNION ALL
+            SELECT trip_id, stop_name, stop_sequence, boarding FROM missing_stops
+        ),
+        rides AS (
+            SELECT origin.trip_id,
+                   origin.stop_sequence AS origin_sequence,
+                   min(home.stop_sequence) AS home_sequence
+            FROM stops AS origin
+            JOIN stops AS home
+              ON origin.trip_id = home.trip_id
+             AND origin.stop_sequence < home.stop_sequence
+            WHERE origin.stop_name = ?
+              AND home.stop_name = ?
+              AND origin.boarding <> '只可下車'
+              AND home.boarding <> '只可上車'
+            GROUP BY origin.trip_id, origin.stop_sequence
+        )
+        SELECT DISTINCT split_part(trip_id, '-', 1) AS sub_route_uid,
+               origin_sequence, home_sequence
+        FROM rides
+        ORDER BY sub_route_uid, origin_sequence, home_sequence
+        """,
+        [origin, home],
+    )
+
+
 def list_missing_trips(origin, home, service_date):
     """列出兩站之間有直達車、但缺少時刻的班次。
 

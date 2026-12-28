@@ -3,6 +3,7 @@
 
 「今晚回家」（F-04、F-09）：選擇家鄉站與出發站，顯示即時到站、下一班車、末班車與倒數。
 「傳 LINE 給家人」（F-06）：在「今晚回家」產生訊息，由使用者自己選聊天室送出。
+「快到站時提醒我」（F-17）：依即時到站資料，在前幾站或剩幾分鐘時震動並顯示大字，不發出聲音，並備好給家人的卡片。
 「鄉鎮心跳」（F-05、F-11）：比較各鄉鎮市今天的班次，每一班車畫成一次心跳。
 「鄉鎮病歷」（F-07）：把一個鄉鎮市的人口、學校、班次與夜間服務放在同一頁，可和另一個鄉鎮市對照。
 「服務範圍地圖」（F-10、F-12）：比較全天與入夜後，有多少土地在公車站牌附近，也可以顯示行駛中的公車。
@@ -308,6 +309,25 @@ REFRESH_MARGIN_SECONDS = 1
 # 拿到的是舊資料時，至少隔幾秒再更新一次
 MIN_REFRESH_SECONDS = 5
 
+# 「快到站時提醒我」的選項：選單文字 → （比較的項目、數字）
+ALERT_RULES = {
+    "前 5 站": ("stops", 5),
+    "前 3 站": ("stops", 3),
+    "前 2 站": ("stops", 2),
+    "前 1 站（下一站就到，可能來不及）": ("stops", 1),
+    "大約剩 10 分鐘": ("minutes", 10),
+    "大約剩 5 分鐘": ("minutes", 5),
+    "大約剩 3 分鐘": ("minutes", 3),
+}
+
+# 提醒的狀態：還沒到、快到站、看不到這輛車
+ALERT_WAITING = ""
+ALERT_DUE = "due"
+ALERT_LOST = "lost"
+
+# 超過這個時間的資料，不能用來判斷車子開到哪裡
+MAX_ALERT_DATA_AGE = timedelta(minutes=5)
+
 
 def list_sub_routes():
     """列出每條子路線的名稱、終點與業者，用即時資料的 SubRouteUID 查詢。"""
@@ -331,6 +351,11 @@ def LineShare(liff_ids, text, card=None, flex=None):
 
     可以直接選聊天室時傳卡片：card 用來預覽，flex 是真正送出的內容。其他情況只能傳 text。
     """
+
+
+@solara.component_vue("components/arrival_alert.vue")
+def AlertNotice(alert, message, timer, event_refresh):
+    """快到站時震動並用整個畫面提醒，不發出聲音，並定時呼叫 event_refresh，寫在 components/arrival_alert.vue。"""
 
 
 @solara.component_vue("components/screen_width.vue")
@@ -802,6 +827,162 @@ def FamilyMessage(origin, home, result, now, expired):
         if text:
             LineShare(liff_ids=LIFF_IDS, text=text, card=card, flex=make_flex(card, text))
         solara.Text("訊息不會自動傳送，由您選擇聊天室後送出。本站不會儲存家人的資料。", classes=["note"])
+
+
+def get_bus_label(bus):
+    """選單上的文字。車牌放最前面，手機上才不會被截掉；不寫站數，更新後選好的車才不會消失。"""
+    return f"{bus['plate']}｜{get_route_label(bus['sub_route_uid'])}"
+
+
+def describe_distance(bus):
+    """這輛車離家鄉站多遠。"""
+    stops = f"還有 {bus['stops_left']} 站" if bus["stops_left"] > 0 else "正要進站"
+    if bus["arrival"] is None:
+        return stops
+    return f"{stops}，約 {bus['arrival'].astimezone(timetable.TAIWAN_TIME):%H:%M} 到站"
+
+
+def is_alert_due(bus, rule, now):
+    """是否該提醒了。沒有預估時刻時，剩幾分鐘無法判斷。"""
+    kind, limit = rule
+    if kind == "stops":
+        return bus["stops_left"] <= limit
+    return bus["arrival"] is not None and bus["arrival"] - now <= timedelta(minutes=limit)
+
+
+def get_alert_seconds(data, bus, rule, now):
+    """幾秒後再檢查：等共用快取過期；剩幾分鐘的提醒若更早到，就提早檢查。"""
+    seconds = get_refresh_seconds(data, now)
+    if bus and bus["arrival"] and rule and rule[0] == "minutes":
+        wait = (bus["arrival"] - timedelta(minutes=rule[1]) - now).total_seconds()
+        if wait > 0:
+            seconds = min(seconds, wait + REFRESH_MARGIN_SECONDS)
+    return seconds
+
+
+def is_usable_for_alert(data, now):
+    """快照與太舊的資料不能用來提醒。"""
+    if data is None or data["kind"] not in (live.KIND_LIVE, live.KIND_LAST_SUCCESS):
+        return False
+    return now - data["fetched_at"] <= MAX_ALERT_DATA_AGE
+
+
+def make_near_message(home, bus, data):
+    """依公車動態寫的「快到站了」文字與卡片。bus 是 None 時不寫站數與時刻。"""
+    if bus is None:
+        return f"我搭的公車快到{home}了。", make_card(MESSAGE_ARRIVING, f"我搭的公車快到{home}了。")
+    source = f"{data['kind']}，資料時間 {data['fetched_at']:%H:%M}"
+    route = get_route_label(bus["sub_route_uid"])
+    stops = f"還有 {bus['stops_left']} 站" if bus["stops_left"] > 0 else "正要進站"
+    text = f"我搭的公車快到{home}了：{route}，{describe_distance(bus)}（{source}）。"
+    if bus["arrival"] is None:
+        return text, make_card(MESSAGE_ARRIVING, f"我搭的公車快到{home}了，{stops}（{source}）。", route)
+    clock = f"{bus['arrival'].astimezone(timetable.TAIWAN_TIME):%H:%M}"
+    note = f"預估到{home}的時刻（{source}）"
+    return text, make_card(MESSAGE_ARRIVING, f"我搭的公車快到{home}了，{stops}。", route, clock, note)
+
+
+@solara.component
+def ArrivalAlert(origin, home, use_snapshot):
+    """快到站時提醒我。打開開關後才取得資料，關閉開關或頁面就停止。"""
+    enabled, set_enabled = solara.use_state(False)
+    ranges = solara.use_memo(
+        lambda: [ride for ride in timetable.list_ride_ranges(origin, home) if live.is_covered(ride["sub_route_uid"])],
+        [origin, home],
+    )
+    if not ranges:
+        return
+    with solara.Column(gap="12px", classes=["bus-card", "live-card"]):
+        solara.Switch(label="快到站時提醒我", value=enabled, on_value=set_enabled)
+        if enabled:
+            AlertPanel(home, ranges, use_snapshot)
+
+
+@solara.component
+def AlertPanel(home, ranges, use_snapshot):
+    """選擇車輛與提醒時機，並依即時到站資料判斷。資料來自全站共用的快取。"""
+    label, set_label = solara.use_state(None)
+    choice, set_choice = solara.use_state(None)
+    alert, set_alert = solara.use_state(ALERT_WAITING)
+    # 數字加 1 就會重新取得資料
+    tick, set_tick = solara.use_state(0)
+    task = solara.lab.use_task(
+        lambda: live.get_live_data(use_snapshot), dependencies=[tick, use_snapshot], raise_error=False
+    )
+    data = task.value or task.latest
+    now = timetable.get_taiwan_now()
+    usable = is_usable_for_alert(data, now)
+    buses = {get_bus_label(bus): bus for bus in live.find_approaching(data["rows"], ranges)} if usable else {}
+    bus = buses.get(label)
+    rule = ALERT_RULES.get(choice)
+
+    def update_alert():
+        """只往前改變狀態，同一次提醒才不會重複出現。"""
+        if not usable or label is None or rule is None:
+            return
+        if bus and is_alert_due(bus, rule, now):
+            set_alert(ALERT_DUE)
+        elif bus is None and alert == ALERT_WAITING:
+            set_alert(ALERT_LOST)
+
+    def choose_bus(value):
+        set_label(value)
+        set_alert(ALERT_WAITING)
+
+    def choose_rule(value):
+        set_choice(value)
+        set_alert(ALERT_WAITING)
+
+    # 沒有指定相依的值，所以每次畫面更新後都會檢查一次
+    solara.use_effect(update_alert)
+
+    if task.error:
+        solara.Warning("即時資料發生錯誤，暫時無法提醒，請自己留意到站。")
+    elif data is None:
+        solara.Text("正在取得即時資料…")
+    elif data["kind"] == live.KIND_SNAPSHOT:
+        solara.Warning("目前顯示的是快照，不是現在的公車位置，無法提醒。")
+    elif not usable:
+        solara.Warning("目前沒有夠新的即時資料，暫時無法提醒，請自己留意到站。")
+    elif data["message"]:
+        solara.Warning(f"無法更新即時資料：{data['message']}。先用 {data['fetched_at']:%H:%M} 的資料判斷。")
+
+    # 選好的車從資料中消失時，仍要留在選單上
+    labels = list(buses) + ([label] if label and label not in buses else [])
+    if labels:
+        solara.Select("您搭的是哪一輛？請核對車牌", values=labels, value=label, on_value=choose_bus)
+        solara.Select("什麼時候提醒？", values=list(ALERT_RULES), value=choice, on_value=choose_rule)
+    elif usable:
+        solara.Text(f"目前查不到開往{home}的車。沒有資料不代表沒有車，上車後可以再看一次。")
+
+    if usable and bus:
+        solara.Text(f"離{home}{describe_distance(bus)}", style={"font-weight": "bold"})
+        if rule and rule[0] == "minutes" and bus["arrival"] is None:
+            solara.Info("這輛車前面還有別班車，暫時沒有預估時刻。建議改選「前幾站」。")
+    if alert == ALERT_DUE:
+        solara.Success(f"快到{home}了，請準備下車！")
+        text, card = make_near_message(home, bus, data)
+        LineShare(liff_ids=LIFF_IDS, text=text, card=card, flex=make_flex(card, text))
+    elif usable and label and bus is None:
+        solara.Warning(f"查不到這輛車了，可能已經過了{home}，或資料中斷。請自己留意到站。")
+
+    # 資料還在取得時先不急著更新，取得後會重新計時
+    seconds = live.CACHE_SECONDS if task.pending else get_alert_seconds(data, bus, rule, now)
+    # 固定 key，上方的文字增減時才不會重建元件；重建後大字提醒會消失
+    messages = {ALERT_DUE: f"快到{home}了，請準備下車！", ALERT_LOST: f"查不到這輛車了，可能已經過了{home}，請留意到站。"}
+    AlertNotice(
+        alert=alert,
+        message=messages.get(alert, ""),
+        timer={"id": tick, "ms": round(seconds * 1000)},
+        event_refresh=lambda *_: set_tick(lambda count: count + 1),
+    ).key("notice")
+    if usable:
+        solara.Text(
+            f"資料種類：{data['kind']}｜資料時間：{data['fetched_at']:%Y-%m-%d %H:%M}｜"
+            "來源：交通部運輸資料流通服務平臺（TDX）公路客運預估到站",
+            classes=["note"],
+        )
+    solara.Text("資料約每分鐘更新一次，提醒可能會晚一點，建議提早幾站。給家人的訊息要由您按下傳送。", classes=["note"])
 
 
 def get_outline(geometry):
@@ -1774,6 +1955,7 @@ def Page():
                             BusResult(result, now, expired, on_refresh=refresh)
                             # 換了站牌就重新選擇訊息與班次
                             FamilyMessage(origin, home, result, now, expired).key(f"{origin}|{home}")
+                            ArrivalAlert(origin, home, use_snapshot).key(f"alert|{origin}|{home}")
                         else:
                             solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
                     with solara.Column(classes=["card", "area-details"]):
