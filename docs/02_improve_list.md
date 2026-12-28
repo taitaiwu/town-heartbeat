@@ -86,26 +86,28 @@
 
 ### F-06 發布 LINE MINI App 與分享功能
 
-- **現況**：「今晚回家」的結果下方已加上「傳 LINE 給家人」，程式完成、待提交。尚未部署，也還沒在 LINE 內實際傳送過。開發版 LIFF 網址：<https://miniapp.line.me/2013395650-dV7cghZf>。
+- **現況**：「今晚回家」的結果下方已加上「傳 LINE 給家人」（`87e1d3e`），卡片式訊息的程式也已完成、待提交。還沒在 LINE 內實際傳送過。開發版 LIFF 網址：<https://miniapp.line.me/2013395650-dV7cghZf>。
 - **進度**：
   - 三種訊息：「請家人來接」只在確定末班車已開走時出現；「我上車了」「快到站了」要先選搭哪一班。依班表 10 分鐘內到站時，頁面提醒可以傳「快到站了」。
   - `components/line_share.vue` 取代測試框 `liff_status.vue`。`shareTargetPicker` 可用時直接選聊天室，否則改用 `https://line.me/R/share?text=` 連結，另有複製按鈕。
-  - 自動測試 192 項通過；本機以 Chrome 在 375 與 1280 px 寬確認三種訊息的預覽、傳送成功、取消與失敗的畫面。傳送以假物件代替。
+  - 在 LINE 內直接選聊天室時，傳送卡片（Flex Message）；改用分享連結或複製時只能傳純文字。預覽會跟著切換。
+  - 自動測試 194 項通過；本機以 Chrome 在 375 px 寬確認卡片預覽、傳送成功、取消，以及失敗時改回純文字，在 1280 px 寬確認純文字與分享連結。傳送以假物件代替；卡片欄位已和 Messaging API 文件核對，但還沒由 LINE 實際接收過。
 - **已決定**：
   - 繳交前就做三種訊息，不等到 1 月（user，2026-12-28）。
   - 由使用者按下傳送，不做自動推播：推播要儲存家人的 LINE ID，也要在背景追蹤公車（agent 提出，2026-12-28）。
   - 不預選訊息與班次，避免頁面更新後換成別班車而傳錯（agent，2026-12-28，使用者可調整）。
-  - 訊息不附 App 連結，因為家人可能打不開開發版（agent，2026-12-28，使用者可調整）。
+  - 做卡片式訊息（user，2026-12-28）。卡片按鈕連到一般網址，不需要測試者權限；純文字訊息不附連結（agent，2026-12-28，使用者可調整）。
 - **已知限制**：
   - 到站時刻依班表計算，不是即時動態。時間已過、班表過期或缺少時刻時，訊息不寫時刻。
   - 過了午夜，頁面改算新的一天；當天還有車時，「請家人來接」就不再出現。
+  - 卡片按鈕只開啟首頁，不會帶入站牌。
   - LINE 分享連結不支援電腦版 LINE，電腦上要用複製按鈕。
 - **未完成**：
   1. 在 LINE Developers Console 啟用 share target picker 並同意條款（使用者）。
-  2. 部署後在手機 LINE 內傳送三種訊息，並試一次取消；再用手機瀏覽器測試分享連結。
+  2. 部署後在手機 LINE 內傳送三種卡片，確認卡片外觀與按鈕，並試一次取消；再用手機瀏覽器測試分享連結。
   3. 以未認證 MINI App 發布（1 月）。
 - **驗收**：沒有開發者權限的 LINE 使用者能開啟；三種訊息都能傳到另一個聊天室；相同查詢在 LINE 與瀏覽器的結果一致。
-- **依據**：[LIFF API](https://developers.line.biz/en/reference/liff/#share-target-picker)、[LINE URL scheme](https://developers.line.biz/en/docs/line-login/using-line-url-scheme/)。
+- **依據**：[LIFF API](https://developers.line.biz/en/reference/liff/#share-target-picker)、[LINE URL scheme](https://developers.line.biz/en/docs/line-login/using-line-url-scheme/)、[Flex Message](https://developers.line.biz/en/reference/messaging-api/#flex-message)。
 
 ### F-07 人口特徵、公共服務、對照市與完整鄉鎮病歷
 

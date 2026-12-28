@@ -2,6 +2,17 @@
 
 最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
 
+## 2026-12-28（十四）：傳給家人的訊息改成卡片，待部署與手機確認（F-06）
+
+- **分支**：`main`，前一版純文字訊息已提交（`87e1d3e`）。這次修改 `app.py`、`components/line_share.vue`、`tests/test_app.py`、`02_improve_list.md` 與本檔，尚未提交。
+- **已完成**：`app.py` 的 `make_flex()` 把三種訊息做成 LINE 卡片，按鈕連到一般網址；不能直接選聊天室時，仍傳純文字。
+- **驗證**：自動測試 194 項通過（新增 2 項）。本機以 Chrome 確認畫面，傳送以假物件代替，卡片還沒由 LINE 實際接收過。沒有呼叫 TDX，也沒有用 Docker 測試。
+- **注意**：LINE 內若只看到綠色的純文字預覽與「開啟 LINE 傳送」，代表 `shareTargetPicker` 不可用，先檢查 LINE Developers Console 是否已啟用 share target picker。
+- **下一步**：
+  1. 使用者提交、部署，完成 F-06「未完成」第 1–2 點。
+  2. 發表當天想讓大家試用（user，2026-12-28）：agent 建議用一般網址的 QR code，正式版 MINI App 仍排在 1 月；多人同時使用尚未測試。
+  3. 其餘照「2026-12-28（十二）」的「下一步」。
+
 ## 2026-12-28（十三）：「傳 LINE 給家人」程式完成，待部署與手機確認（F-06）
 
 - **分支**：`main`，尚未提交。新增 `components/line_share.vue`，刪除 `components/liff_status.vue`，修改 `app.py`、`tests/test_app.py`、`AGENTS.md`、`README.md`、`01_plan.md`、`02_improve_list.md` 與本檔。

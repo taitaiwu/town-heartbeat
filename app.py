@@ -130,6 +130,12 @@ MESSAGE_PICKUP = "請家人來接"
 MESSAGE_BOARDED = "我上車了"
 MESSAGE_ARRIVING = "快到站了"
 
+# 卡片上方的底色，文字都是白色
+CARD_COLORS = {MESSAGE_PICKUP: "#b5480b", MESSAGE_BOARDED: "#0b57d0", MESSAGE_ARRIVING: "#10151c"}
+
+# 卡片按鈕連到一般網址，家人不需要 MINI App 的測試者權限也打得開
+APP_URL = "https://town-heartbeat.onrender.com/"
+
 # 選單的最後一項：清單裡沒有搭乘的班次時使用，訊息不寫路線與時刻
 OTHER_RIDE = "其他班次（不寫時刻）"
 
@@ -315,8 +321,11 @@ SUB_ROUTES = list_sub_routes()
 
 
 @solara.component_vue("components/line_share.vue")
-def LineShare(liff_id, text):
-    """預覽訊息並用 LINE 傳送，畫面寫在 components/line_share.vue。text 是空字串時不顯示。"""
+def LineShare(liff_id, text, card=None, flex=None):
+    """預覽訊息並用 LINE 傳送，畫面寫在 components/line_share.vue。text 是空字串時不顯示。
+
+    可以直接選聊天室時傳卡片：card 用來預覽，flex 是真正送出的內容。其他情況只能傳 text。
+    """
 
 
 @solara.component_vue("components/screen_width.vue")
@@ -665,6 +674,71 @@ def make_arrival_text(trip, now):
     return f"依班表約 {trip['arrival']:%H:%M} 到站。"
 
 
+def make_card(kind, message, route="", clock="", clock_note=""):
+    """整理卡片上的文字。沒有路線或時刻時留空，卡片就不顯示那一行。"""
+    titles = {MESSAGE_PICKUP: "末班車已經開走了", MESSAGE_BOARDED: "我上車了", MESSAGE_ARRIVING: "快到站了"}
+    return {
+        "title": titles[kind],
+        "color": CARD_COLORS[kind],
+        "route": route,
+        "clock": clock,
+        "clock_note": clock_note,
+        "message": message,
+    }
+
+
+def make_pickup_card(origin, home, last_bus):
+    """「請家人來接」的卡片。"""
+    return make_card(
+        MESSAGE_PICKUP, f"我在{origin}，可以來接我嗎？", f"{origin} → {home}",
+        f"{last_bus['departure']:%H:%M}", "末班車發車時刻（依班表）",
+    )
+
+
+def make_ride_card(kind, home, trip, now):
+    """「我上車了」與「快到站了」的卡片。不寫時刻的情況和文字訊息相同。"""
+    message = f"我會在{home}下車。" if kind == MESSAGE_BOARDED else f"我搭的公車快到{home}了。"
+    route = f"{trip['sub_route_name']} 往{trip['destination']}" if trip else ""
+    if not make_arrival_text(trip, now):
+        return make_card(kind, message, route)
+    return make_card(kind, message, route, f"{trip['arrival']:%H:%M}", f"約到{home}的時刻（依班表）")
+
+
+def make_flex_text(text, **style):
+    """卡片裡的一行文字，太長時自動換行。"""
+    return {"type": "text", "text": text, "wrap": True, **style}
+
+
+def make_flex(card, text):
+    """把卡片換成 LINE 的 Flex Message。text 會出現在通知與聊天室列表。
+
+    LINE 不接受空白文字，所以沒有內容的那一行要整個略過。
+    """
+    body = []
+    if card["route"]:
+        body.append(make_flex_text(card["route"], size="sm", color="#5b6472"))
+    if card["clock"]:
+        body.append(make_flex_text(card["clock"], size="3xl", weight="bold", color="#111827"))
+        body.append(make_flex_text(card["clock_note"], size="xs", color="#5b6472"))
+    body.append(make_flex_text(card["message"], size="md", color="#111827", margin="lg" if body else "none"))
+
+    title = make_flex_text(card["title"], size="lg", weight="bold", color="#ffffff")
+    link = {"type": "uri", "label": "開啟末班車查詢", "uri": APP_URL}
+    return {
+        "type": "flex",
+        "altText": text,
+        "contents": {
+            "type": "bubble",
+            "header": {"type": "box", "layout": "vertical", "backgroundColor": card["color"], "contents": [title]},
+            "body": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": body},
+            "footer": {
+                "type": "box", "layout": "vertical",
+                "contents": [{"type": "button", "style": "link", "height": "sm", "action": link}],
+            },
+        },
+    }
+
+
 def make_boarded_message(home, trip, now):
     """已經上車。trip 是 None 時不寫路線與時刻。"""
     bus = f" {trip['sub_route_name']} 往{trip['destination']}的公車" if trip else "公車"
@@ -708,17 +782,20 @@ def FamilyMessage(origin, home, result, now, expired):
         if trip and now <= trip["arrival"] <= now + ARRIVING_SOON and chosen != MESSAGE_ARRIVING:
             solara.Info(f"依班表快到{home}了，可以傳「{MESSAGE_ARRIVING}」給家人。")
 
-        text = ""
+        text, card = "", None
         if chosen == MESSAGE_PICKUP:
             text = make_pickup_message(origin, home, result["last_bus"])
+            card = make_pickup_card(origin, home, result["last_bus"])
         elif chosen:
             solara.Select("您搭的是哪一班？", values=ride_labels, value=chosen_ride, on_value=set_ride)
             if chosen_ride and chosen == MESSAGE_BOARDED:
                 text = make_boarded_message(home, trip, now)
             elif chosen_ride:
                 text = make_arriving_message(home, trip, now)
+            if chosen_ride:
+                card = make_ride_card(chosen, home, trip, now)
         if text:
-            LineShare(liff_id=LIFF_ID, text=text)
+            LineShare(liff_id=LIFF_ID, text=text, card=card, flex=make_flex(card, text))
         solara.Text("訊息不會自動傳送，由您選擇聊天室後送出。本站不會儲存家人的資料。", classes=["note"])
 
 

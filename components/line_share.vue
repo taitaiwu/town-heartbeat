@@ -1,8 +1,19 @@
-<!-- 預覽訊息，並用 LINE 傳給家人（F-06）。text 是空字串時不顯示，只先準備好 LIFF -->
+<!-- 預覽訊息，並用 LINE 傳給家人（F-06）。text 是空字串時不顯示，只先準備好 LIFF。
+     可以直接選聊天室時傳卡片，否則傳純文字；預覽的樣子和傳出去的相同 -->
 <template>
   <div>
     <div v-if="text">
-      <div style="padding: 12px 16px; border-radius: 12px; background: #e3f7d9; color: #111827; line-height: 1.6; overflow-wrap: anywhere;">{{ text }}</div>
+      <div v-if="can_pick && card" style="max-width: 300px; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; background: white; color: #111827; line-height: 1.5; overflow-wrap: anywhere;">
+        <div :style="{ padding: '12px 16px', background: card.color, color: 'white', fontSize: '18px', fontWeight: 700 }">{{ card.title }}</div>
+        <div style="padding: 12px 16px;">
+          <div v-if="card.route" style="font-size: 14px; color: #5b6472;">{{ card.route }}</div>
+          <div v-if="card.clock" style="font-size: 30px; font-weight: 700;">{{ card.clock }}</div>
+          <div v-if="card.clock" style="font-size: 12px; color: #5b6472; margin-bottom: 12px;">{{ card.clock_note }}</div>
+          <div>{{ card.message }}</div>
+        </div>
+        <div style="padding: 4px 16px 12px; text-align: center; color: #42659a;">開啟末班車查詢</div>
+      </div>
+      <div v-else style="padding: 12px 16px; border-radius: 12px; background: #e3f7d9; color: #111827; line-height: 1.6; overflow-wrap: anywhere;">{{ text }}</div>
       <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
         <button
           v-if="can_pick" type="button" :disabled="sending" @click="share"
@@ -25,7 +36,8 @@
 
 <script>
 module.exports = {
-  // app.py 傳進來的值：liff_id、text（要傳送的訊息）。
+  // app.py 傳進來的值：liff_id、text（純文字訊息）、
+  // card（卡片預覽的文字）、flex（要送出的 LINE 卡片）。
   // 不要用 props 宣告這些名稱，原因見 countdown.vue
   data() {
     return { can_pick: false, sending: false, status: "" };
@@ -100,7 +112,9 @@ module.exports = {
       this.sending = true;
       this.status = "";
       try {
-        const result = await window.townLiff.shareTargetPicker([{ type: "text", text: this.text }]);
+        // Vue 會把資料包成 Proxy，先轉成一般物件再交給 LIFF
+        const message = JSON.parse(JSON.stringify(this.flex));
+        const result = await window.townLiff.shareTargetPicker([message]);
         this.status = result ? "已傳送。" : "沒有傳送。";
       } catch (error) {
         this.can_pick = false;

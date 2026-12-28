@@ -228,6 +228,46 @@ class FamilyMessageTest(unittest.TestCase):
         self.assertEqual(list(before), ["23:50 9999 往測試"])
         self.assertEqual(before, after)
 
+    def get_share(self, box):
+        return next(item for item in list_widgets(box) if hasattr(item, "liff_id"))
+
+    def list_flex_texts(self, part):
+        """列出 LINE 卡片裡的所有文字。"""
+        if isinstance(part, list):
+            return [text for item in part for text in self.list_flex_texts(item)]
+        if not isinstance(part, dict):
+            return []
+        own = [part["text"]] if part.get("type") == "text" else []
+        return own + [text for value in part.values() for text in self.list_flex_texts(value)]
+
+    def test_pickup_card(self):
+        box = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 22, 0))
+        click_button(box, app.MESSAGE_PICKUP)
+        share = self.get_share(box)
+        self.assertEqual(self.list_flex_texts(share.flex["contents"]), [
+            "末班車已經開走了", "二林轉運站 → 西港", "18:26", "末班車發車時刻（依班表）",
+            "我在二林轉運站，可以來接我嗎？",
+        ])
+        self.assertEqual(share.flex["type"], "flex")
+        self.assertEqual(share.flex["altText"], share.text)
+        action = share.flex["contents"]["footer"]["contents"][0]["action"]
+        self.assertEqual(action["uri"], app.APP_URL)
+
+    def test_ride_cards(self):
+        """有時刻時寫出來；誤點或沒選班次時，不能留下時刻，也不能有空白文字。"""
+        now = taiwan_time(MONDAY, 18, 30)
+        coming = {"sub_route_name": "6709", "destination": "二林", "arrival": now + timedelta(minutes=5)}
+        late = {**coming, "arrival": now - timedelta(minutes=5)}
+        note = "約到西港的時刻（依班表）"
+        cases = (
+            (app.MESSAGE_BOARDED, coming, ["我上車了", "6709 往二林", "18:35", note, "我會在西港下車。"]),
+            (app.MESSAGE_ARRIVING, late, ["快到站了", "6709 往二林", "我搭的公車快到西港了。"]),
+            (app.MESSAGE_ARRIVING, None, ["快到站了", "我搭的公車快到西港了。"]),
+        )
+        for kind, trip, expected in cases:
+            flex = app.make_flex(app.make_ride_card(kind, "西港", trip, now), "通知文字")
+            self.assertEqual(self.list_flex_texts(flex["contents"]), expected)
+
     def test_no_service_shows_nothing(self):
         box = self.show("三塊厝（溪湖鎮，6715、6716、6743）", "大城", taiwan_time(MONDAY, 12, 0))
         self.assertNotIn("傳 LINE 給家人", get_text(box))
