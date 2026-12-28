@@ -153,7 +153,8 @@ MAP_LIMITS = """
 - **沒有扣除國定假日停駛，** 也尚未納入幸福巴士。
 - **比例以官方面積計算。** 圖上沿海鄉鎮的範圍比官方面積大，推測包含潮間帶或海域。
 - **公車位置只有部分路線，** 目前是經過大城、芳苑、竹塘的 12 條公路客運。沒有光標不代表沒有車。
-- **公車位置約每分鐘更新一次，** 不是連續移動；超過 5 分鐘沒有回報的車不會顯示。
+- **公車的移動路徑是推估的。** GPS 位置約每分鐘更新一次，兩次之間以直線連接，轉彎時會偏離道路。
+- **公車畫面比實際慢約 1.5 分鐘，** 請勿用來判斷車子是否已經到站；超過 5 分鐘沒有回報的車不會顯示。
 """
 
 # 各鄉鎮市人口，來源：彰化縣政府主計處人口速報（2025 年 12 月底）
@@ -262,6 +263,16 @@ MAP_HEIGHT_WIDE = 680
 # 行駛中公車的光標顏色，要和橘色的站牌與服務範圍分得開
 BUS_COLOR = "#0b57d0"
 
+# 公車連續移動的畫面比實際慢幾秒：要等到下一次 GPS 位置，才知道車子開到哪裡。
+# 每 60 秒查詢一次，加上車機最多約 20 秒前回報，所以取 90 秒
+BUS_DELAY_SECONDS = 90
+
+# 即時資料的快取過期後多等 1 秒再更新，才不會又拿到同一份資料
+REFRESH_MARGIN_SECONDS = 1
+
+# 拿到的是舊資料時，至少隔幾秒再更新一次
+MIN_REFRESH_SECONDS = 5
+
 
 def list_sub_routes():
     """列出每條子路線的名稱、終點與業者，用即時資料的 SubRouteUID 查詢。"""
@@ -292,6 +303,11 @@ def ScreenWidth(event_loaded, event_resized):
 @solara.component_vue("countdown.vue")
 def Countdown(next_ms, next_estimated, last_ms, last_estimated, event_refresh):
     """在瀏覽器倒數，並定時呼叫 event_refresh，畫面寫在 countdown.vue。"""
+
+
+@solara.component_vue("bus_map.vue")
+def BusMap(areas, towns, stops, bounds, buses, height, color, event_refresh, event_failed):
+    """有街道底圖、公車連續移動的地圖，畫面與動畫寫在 bus_map.vue。"""
 
 
 @solara.component
@@ -663,13 +679,17 @@ def add_stop_layer(figure, stops, name, color, size):
     )
 
 
+def get_route_label(sub_route_uid):
+    """公車的路線、方向與業者。"""
+    route = SUB_ROUTES.get(sub_route_uid)
+    if route is None:
+        return "路線不明"
+    return f"{route['sub_route_name']} 往{route['destination']}（{route['operator']}）"
+
+
 def describe_vehicle(vehicle):
     """點選公車光標時顯示的文字。"""
-    route = SUB_ROUTES.get(vehicle["sub_route_uid"])
-    if route is None:
-        name = "路線不明"
-    else:
-        name = f"{route['sub_route_name']} 往{route['destination']}（{route['operator']}）"
+    name = get_route_label(vehicle["sub_route_uid"])
     clock = vehicle["reported_at"].astimezone(timetable.TAIWAN_TIME).strftime("%H:%M:%S")
     return f"{name}<br>{clock} 回報的位置"
 
@@ -747,6 +767,56 @@ def make_map(day_type, period, focus=WHOLE_COUNTY, vehicles=(), height=MAP_HEIGH
     return figure
 
 
+def list_features(layer, day_type=None, period=None):
+    """挑出一個圖層的圖形，組成 GeoJSON。鄉鎮界沒有日型與時段。"""
+    features = []
+    for feature in MAP_FEATURES:
+        info = feature["properties"]
+        if (info["layer"], info["day_type"], info["period"]) == (layer, day_type, period):
+            features.append(feature)
+    return {"type": "FeatureCollection", "features": features}
+
+
+def list_stop_points(day_type, period):
+    """列出站牌的位置、站名與這個時段是否有車，沒有車的先畫。"""
+    column = day_type + period
+    points = [[stop["lat"], stop["lon"], stop["stop_name"], bool(stop[column])] for stop in MAP_STOPS]
+    return sorted(points, key=lambda point: point[3])
+
+
+def get_refresh_seconds(data, now):
+    """幾秒後要再更新公車位置：等共用快取過期，太早更新只會拿到同一份資料。"""
+    if data is None or data["kind"] != live.KIND_LIVE:
+        return live.CACHE_SECONDS
+    expires = data["fetched_at"] + timedelta(seconds=live.CACHE_SECONDS + REFRESH_MARGIN_SECONDS)
+    return max((expires - now).total_seconds(), MIN_REFRESH_SECONDS)
+
+
+def make_bus_data(data, now):
+    """組成 bus_map.vue 需要的公車資料，時間一律換成毫秒。"""
+    frames = data["frames"] if data else []
+    is_snapshot = data is not None and data["kind"] == live.KIND_SNAPSHOT
+    replay = None
+    if is_snapshot:
+        replay = {"start": to_milliseconds(frames[0]["fetched_at"]), "end": to_milliseconds(frames[-1]["fetched_at"])}
+
+    tracks = []
+    for plate, vehicles in live.find_tracks(frames, None if is_snapshot else now).items():
+        samples = [
+            {"time": to_milliseconds(item["reported_at"]), "lat": item["lat"], "lon": item["lon"],
+             "azimuth": item["azimuth"]}
+            for item in vehicles
+        ]
+        tracks.append({"plate": plate, "name": get_route_label(vehicles[-1]["sub_route_uid"]), "samples": samples})
+    return {
+        "tracks": tracks,
+        "replay": replay,
+        "server_now": to_milliseconds(now),
+        "refresh_ms": round(get_refresh_seconds(data, now) * 1000),
+        "delay_ms": BUS_DELAY_SECONDS * 1000,
+    }
+
+
 def make_area_table(rows):
     """把各鄉鎮市全天與入夜後的比例排成 Markdown 表格，入夜後比例低的排前面。"""
     areas = {(row["town"], row["period"]): row for row in rows}
@@ -771,8 +841,8 @@ def get_shown_vehicles(data, now):
 
 
 @solara.component
-def BusPanel(data, error, shown_count, total_count):
-    """說明公車位置的資料種類、時間、車輛數與來源。"""
+def BusPanel(data, error, shown_count, total_count, is_moving):
+    """說明公車位置的資料種類、時間、車輛數與來源。is_moving 是地圖上的車是否連續移動。"""
     if error:
         solara.Text("公車位置發生錯誤，暫時無法顯示。")
         return
@@ -794,6 +864,12 @@ def BusPanel(data, error, shown_count, total_count):
     if data["message"]:
         solara.Warning(f"無法更新公車位置：{data['message']}")
     solara.Text(f"地圖範圍內 {shown_count} 輛，範圍外 {total_count - shown_count} 輛。沒有光標不代表沒有車。")
+    if is_moving:
+        solara.Text("車輛位置是 GPS 回報，兩次 GPS 之間的移動是推估。放大地圖比較看得出移動。")
+        if data["kind"] != live.KIND_SNAPSHOT:
+            solara.Text(
+                f"畫面比實際慢約 {BUS_DELAY_SECONDS} 秒，剛打開時可能要等 1–2 分鐘，車子才會開始移動。"
+            )
     solara.Text("箭頭是行駛方向，圓點是停著或方向不明的車。點選可以看路線與回報時間。")
     solara.Text("來源：交通部運輸資料流通服務平臺（TDX）公路客運動態定時資料，只含經過大城、芳苑、竹塘的 12 條路線")
 
@@ -806,6 +882,9 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
     period, set_period = solara.use_state(PERIODS[0])
     rows = timetable.list_service_areas(day_type)
     show_buses, set_show_buses = solara.use_state(False)
+    # 瀏覽器無法下載 Leaflet 時，改用 Plotly 地圖顯示公車，每分鐘更新一次
+    map_failed, set_map_failed = solara.use_state(False)
+    use_bus_map = show_buses and not map_failed
     height = MAP_HEIGHT_WIDE if screen_width >= WIDE_SCREEN else MAP_HEIGHT
 
     # 開關關閉時不取得資料，節省 TDX 額度。now 每分鐘改變一次，才會重新取得
@@ -821,6 +900,15 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
     figure = solara.use_memo(
         lambda: make_map(day_type, period, focus, shown, height), [day_type, period, focus, shown, height]
     )
+    areas = solara.use_memo(lambda: list_features("服務範圍", day_type, period), [day_type, period])
+    towns = solara.use_memo(lambda: list_features("鄉鎮界"), [])
+    stop_points = solara.use_memo(lambda: list_stop_points(day_type, period), [day_type, period])
+
+    def switch_buses(value):
+        set_map_failed(False)
+        set_show_buses(value)
+        # 頁面可能已經開了很久，要用現在的時間重新計算
+        on_refresh()
 
     # 手機上由上往下是選項、地圖、比例表；電腦上地圖在左，其他在右
     with solara.Div(classes=["two-columns", "map-layout"]):
@@ -831,17 +919,27 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
             solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
             solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
         with solara.Column(classes=["card", "area-figure"]):
-            Chart(figure, dependencies=[day_type, period, focus, shown, height])
+            if use_bus_map:
+                (left, right), (bottom, top) = get_map_bounds(focus)
+                BusMap(
+                    areas=areas, towns=towns, stops=stop_points, bounds=[[bottom, left], [top, right]],
+                    buses=make_bus_data(data, now), height=height, color=BUS_COLOR,
+                    event_refresh=lambda *_: on_refresh(), event_failed=lambda *_: set_map_failed(True),
+                )
+            else:
+                Chart(figure, dependencies=[day_type, period, focus, shown, height])
 
         with solara.Column(classes=["card", "area-details"]):
-            solara.Switch(label="顯示行駛中的公車（部分路線）", value=show_buses, on_value=set_show_buses)
+            solara.Switch(label="顯示行駛中的公車（部分路線）", value=show_buses, on_value=switch_buses)
             if show_buses:
-                # 沒有要倒數，只借用它每分鐘更新一次；關閉開關或頁面就停止
-                Countdown(
-                    next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
-                    event_refresh=lambda *_: on_refresh(),
-                )
-                BusPanel(data, task.error, len(shown), len(vehicles))
+                if map_failed:
+                    solara.Warning("街道地圖無法載入，改用簡易地圖，公車每分鐘更新一次位置。")
+                    # 沒有要倒數，只借用它每分鐘更新一次；關閉開關或頁面就停止
+                    Countdown(
+                        next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
+                        event_refresh=lambda *_: on_refresh(),
+                    )
+                BusPanel(data, task.error, len(shown), len(vehicles), is_moving=use_bus_map)
                 if live.is_live_enabled():
                     solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
 
@@ -850,7 +948,7 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
         solara.Text(
             f"服務範圍依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
             "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、內政部鄉鎮市區界線（1140318）、"
-            "彰化縣政府主計處面積（2025 年 12 月）",
+            "彰化縣政府主計處面積（2025 年 12 月）、公車地圖的底圖為內政部國土測繪中心臺灣通用電子地圖",
             classes=["note"],
         )
         solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)

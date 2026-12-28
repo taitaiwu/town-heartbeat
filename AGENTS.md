@@ -10,6 +10,7 @@
 - `docs/`：專案說明文件
 - `app.py`：Solara 頁面（「今晚回家」「鄉鎮心跳」「鄉鎮病歷」與「服務範圍地圖」）
 - `countdown.vue`：在瀏覽器倒數的元件
+- `bus_map.vue`：有街道底圖的公車地圖（Leaflet），讓公車依 GPS 位置連續移動；無法載入時 `app.py` 改用 Plotly 地圖
 - `screen_width.vue`：把瀏覽器寬度告訴 `app.py`，用來決定地圖高度，並在寬度改變時重畫圖表
 - `liff_status.vue`：LIFF SDK 測試框，發布 LINE MINI App 前要移除或改寫
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
@@ -18,7 +19,7 @@
 - `src/`：手動執行的資料處理程式（下載與整理班表、空間分析、實測即時 API），App 不會用到
 - `tests/`：自動測試，執行 `py -3.13 -m unittest discover -s tests -v`
 - `data/timetable/`：整理好的班表 Parquet 檔
-- `data/snapshot/`（尚未建立）：即時資料的快照，`live_n1.json` 是到站、`live_a1.json` 是車輛位置
+- `data/snapshot/`（尚未建立）：即時資料的快照，`live_n1.json` 是到站；`live_a1_日期_時間.json` 是連續錄製的車輛位置，可以有好幾份，App 會依序播放
 - `data/spatial/`：鄉鎮界與空間分析結果；更新班表後要重跑 `src/build_spatial.py`
 - `data/profile/`：鄉鎮病歷的人口、學校、診所與消防分隊；由 `src/download_profile.py` 下載、`src/build_profile.py` 整理
 - `data/raw/`：TDX 原始回應與圖資，只留在本機，不進 git
@@ -48,7 +49,7 @@
 
 1. 註解與介面文字一律使用繁體中文（台灣用語）。
 2. 以初學者看得懂為原則：一個函式只做一件事，避免過長的鏈式呼叫。
-3. 圖表用 Plotly（`solara.FigurePlotly`），不要用 matplotlib。部署環境沒有中文字型，matplotlib 的中文會變成方框。
+3. 圖表用 Plotly（`solara.FigurePlotly`），不要用 matplotlib；只有公車連續移動的地圖用 Leaflet（`bus_map.vue`）。部署環境沒有中文字型，matplotlib 的中文會變成方框。
 4. 讀檔放在元件外面，不要每次操作都重新讀檔。
 5. 需要新增套件時，先說明理由並取得我的同意，再寫進 `requirements.txt` 並固定版本。
 6. **API 金鑰、token、密碼不得寫進程式碼或 commit。** 需要時從環境變數讀取（Codespaces secrets、Render 的 Environment Variables）。

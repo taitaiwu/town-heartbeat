@@ -297,6 +297,30 @@ class VehicleDataTest(LiveTestCase):
         self.assertIn("429", result["message"])
 
 
+    def test_recent_results_are_kept_for_movement(self):
+        for _ in range(live.HISTORY_SIZE + 2):
+            live.get_vehicle_data()
+            self.now += 60
+        result = live.get_vehicle_data()
+        self.assertEqual(len(result["frames"]), live.HISTORY_SIZE)
+        self.assertEqual(result["frames"][-1]["rows"], result["rows"])
+
+    def test_vehicle_snapshots_are_joined_in_order(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.assertEqual(live.load_vehicle_snapshot(folder)["kind"], live.KIND_NONE)
+            for minute in (1, 0, 2):
+                moment = SNAPSHOT_TIME.replace(minute=minute)
+                content = {"requested_at": moment.isoformat(), "rows": [{"PlateNumb": str(minute)}]}
+                path = folder / f"live_a1_20261228_18{minute:02d}00.json"
+                path.write_text(json.dumps(content), encoding="utf-8")
+            (folder / "live_a1_20261228_180300.json").write_text("{壞掉", encoding="utf-8")
+            result = live.load_vehicle_snapshot(folder)
+        self.assertEqual(result["kind"], live.KIND_SNAPSHOT)
+        self.assertEqual([frame["fetched_at"].minute for frame in result["frames"]], [0, 1, 2])
+        self.assertEqual(result["rows"], [{"PlateNumb": "2"}])
+
+
 class RequestTest(LiveTestCase):
     def test_request_follows_quota_rules(self):
         live.get_live_data()
@@ -415,6 +439,33 @@ class VehicleTest(unittest.TestCase):
                         {"GPSTime": "2026-12-26T14:00:00"}, {"GPSTime": "壞掉"}):
             with self.subTest(changes):
                 self.assertEqual(self.find(make_vehicle(**changes)), [])
+
+
+class TrackTest(unittest.TestCase):
+    """檢查每輛車前後幾次的位置。"""
+
+    def make_frame(self, minute, *rows):
+        fetched_at = datetime(2026, 12, 26, 14, minute, tzinfo=timetable.TAIWAN_TIME)
+        return {"rows": list(rows), "fetched_at": fetched_at}
+
+    def get_minutes(self, tracks, plate="A"):
+        return [item["reported_at"].minute for item in tracks[plate]]
+
+    def test_same_or_older_reports_are_not_added(self):
+        times = ["14:01:00", "14:01:00", "14:00:00", "14:04:00"]
+        frames = [self.make_frame(index + 1, make_vehicle(time=time)) for index, time in enumerate(times)]
+        self.assertEqual(self.get_minutes(live.find_tracks(frames)), [1, 4])
+
+    def test_live_ignores_old_results_and_finished_buses(self):
+        frames = [
+            self.make_frame(0, make_vehicle(time="14:00:00")),
+            self.make_frame(19, make_vehicle(time="14:19:00"), make_vehicle("B", "14:19:00")),
+            self.make_frame(20, make_vehicle(time="14:20:00"), make_vehicle("B", "14:20:00", DutyStatus=2)),
+        ]
+        tracks = live.find_tracks(frames, frames[-1]["fetched_at"])
+        self.assertEqual(list(tracks), ["A"])
+        self.assertEqual(self.get_minutes(tracks), [19, 20])
+        self.assertEqual(live.find_tracks(frames, frames[-1]["fetched_at"].replace(minute=40)), {})
 
 
 if __name__ == "__main__":

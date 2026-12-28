@@ -401,6 +401,65 @@ class BusLayerTest(unittest.TestCase):
         self.assertIn("12:00:00", trace.text[0])
         self.assertEqual([item["plate"] for item in app.keep_in_map(vehicles, "芳苑鄉")], ["A"])
 
+    def make_frames(self):
+        """A 車每分鐘往東開，共 3 次；C 車只有第 1 次出現。"""
+        frames = []
+        for index in range(3):
+            moment = self.NOW + timedelta(minutes=index)
+            rows = [self.make_row("A", 120.4 + index / 100, 23.9)]
+            if index == 0:
+                rows.append(self.make_row("C", 120.5, 23.9))
+            for row in rows:
+                row["GPSTime"] = moment.isoformat()
+            frames.append({"rows": rows, "fetched_at": moment})
+        return frames
+
+    def test_live_bus_data(self):
+        frames = self.make_frames()
+        last = frames[-1]
+        data = live.make_result(live.KIND_LIVE, last["rows"], last["fetched_at"], frames=frames)
+        buses = app.make_bus_data(data, last["fetched_at"] + timedelta(seconds=20))
+        self.assertIsNone(buses["replay"])
+        # C 車已經不在最新的結果中
+        self.assertEqual([track["plate"] for track in buses["tracks"]], ["A"])
+        times = [sample["time"] for sample in buses["tracks"][0]["samples"]]
+        self.assertEqual([later - times[0] for later in times], [0, 60000, 120000])
+        # 60 秒快取剩 40 秒，再多等 1 秒
+        self.assertEqual(buses["refresh_ms"], 41000)
+
+    def test_snapshot_bus_data_is_replayed(self):
+        frames = self.make_frames()
+        last = frames[-1]
+        data = live.make_result(live.KIND_SNAPSHOT, last["rows"], last["fetched_at"], frames=frames)
+        buses = app.make_bus_data(data, self.NOW + timedelta(days=3))
+        self.assertEqual(buses["replay"]["end"] - buses["replay"]["start"], 120000)
+        self.assertEqual({track["plate"] for track in buses["tracks"]}, {"A", "C"})
+
+    def test_refresh_time_without_live_data(self):
+        old = live.make_result(live.KIND_LAST_SUCCESS, [], self.NOW, "失敗")
+        self.assertEqual(app.get_refresh_seconds(None, self.NOW), 60)
+        self.assertEqual(app.get_refresh_seconds(old, self.NOW + timedelta(minutes=9)), 60)
+        stale = live.make_result(live.KIND_LIVE, [], self.NOW)
+        self.assertEqual(app.get_refresh_seconds(stale, self.NOW + timedelta(minutes=9)), 5)
+
+    def test_failed_street_map_uses_simple_map(self):
+        box = self.show(live.make_result(live.KIND_LIVE, self.make_rows(), self.NOW))
+        self.assertIn("推估", self.turn_on(box, "資料種類：即時"))
+        bus_map = next(item for item in list_widgets(box) if hasattr(item, "stops"))
+        bus_map._handle_event(None, {"event": "failed", "data": None}, None)
+        text = get_text(box)
+        self.assertIn("改用簡易地圖", text)
+        self.assertFalse(any(hasattr(item, "stops") for item in list_widgets(box)))
+
+    def test_street_map_layers(self):
+        self.assertEqual(len(app.list_features("鄉鎮界")["features"]), 26)
+        for day_type in app.DAY_TYPES:
+            for period in app.PERIODS:
+                self.assertTrue(app.list_features("服務範圍", day_type, period)["features"])
+        points = app.list_stop_points("平日", "入夜後")
+        self.assertEqual(len(points), len(app.MAP_STOPS))
+        self.assertEqual(sum(point[3] for point in points), len([s for s in app.MAP_STOPS if s["平日入夜後"]]))
+
     def test_unknown_route_does_not_crash(self):
         rows = [self.make_row("A", 120.4, 23.9, sub_route="THB9999")]
         vehicle = live.find_vehicles(rows, self.NOW)[0]

@@ -47,6 +47,15 @@ class DaytimeTest(unittest.TestCase):
             self.assertIn("無法判斷", probe_daytime.judge(rows, NOW)[1])
 
 
+class ArgumentTest(unittest.TestCase):
+    def test_count_is_limited(self):
+        self.assertEqual(probe_live.read_run_arguments(["run", "1"]), (1, "n1"))
+        self.assertEqual(probe_live.read_run_arguments(["run", "10", "a1"]), (10, "a1"))
+        for text in ("run 3", "run 11 a1", "run 0 a1", "run", "run x a1", "run 1 b2", "show 1 a1"):
+            with self.subTest(text):
+                self.assertIsNone(probe_live.read_run_arguments(text.split()))
+
+
 class RunTest(unittest.TestCase):
     """用假的 TDX 跑完整個流程，檔案只寫到暫存資料夾。"""
 

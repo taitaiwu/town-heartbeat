@@ -2,7 +2,8 @@
 
 App 只能透過以下兩個函式取得即時資料，不要在其他地方呼叫 TDX：
     get_live_data()      預估到站（N1），再用 find_arrivals() 挑出某個出發站的到站時間
-    get_vehicle_data()   車輛位置（A1），再用 find_vehicles() 挑出行駛中的車
+    get_vehicle_data()   車輛位置（A1），再用 find_vehicles() 挑出行駛中的車，
+                         或用 find_tracks() 取得每輛車前後幾次的位置，讓光標連續移動
 這裡沒有背景輪詢：有頁面呼叫這兩個函式，而且快取過期時，才會連網。
 
 環境變數：
@@ -30,7 +31,8 @@ from timetable import get_taiwan_now
 
 SNAPSHOT_DIR = Path(__file__).resolve().parent / "data" / "snapshot"
 SNAPSHOT_PATH = SNAPSHOT_DIR / "live_n1.json"
-VEHICLE_SNAPSHOT_PATH = SNAPSHOT_DIR / "live_a1.json"
+# 車輛位置可以連續錄好幾份，檔名是 live_a1_日期_時間.json，依檔名順序就是時間順序
+VEHICLE_SNAPSHOT_PATTERN = "live_a1_*.json"
 
 TOKEN_URL = (
     "https://tdx.transportdata.tw/auth/realms/TDXConnect"
@@ -80,6 +82,9 @@ MAX_ROWS = 10000
 
 # 快取有效時間。依專案規則至少 60 秒
 CACHE_SECONDS = 60
+
+# 記住最近幾次成功的結果，用來畫出車輛從哪裡開到哪裡
+HISTORY_SIZE = 5
 
 # 失敗後隔多久才能再試，避免一直重複呼叫
 RETRY_SECONDS = 60
@@ -186,13 +191,19 @@ def request_vehicle_rows(token):
     return request_rows(token, VEHICLE_URL, VEHICLE_COLUMNS)
 
 
-def make_result(kind, rows, fetched_at, message=""):
-    """組成給頁面使用的結果。"""
+def make_result(kind, rows, fetched_at, message="", frames=None):
+    """組成給頁面使用的結果。
+
+    frames 是最近幾次的結果，由舊到新，每個都有 rows 與 fetched_at；沒有指定時只有這一次。
+    """
+    if frames is None:
+        frames = [] if fetched_at is None else [{"rows": rows, "fetched_at": fetched_at}]
     return {
         "kind": kind,
         "rows": rows,
         "fetched_at": fetched_at,
         "message": message,
+        "frames": frames,
     }
 
 
@@ -209,6 +220,17 @@ def load_snapshot(path):
     if not isinstance(rows, list):
         return make_result(KIND_NONE, [], None, "快照檔無法讀取")
     return make_result(KIND_SNAPSHOT, rows, fetched_at)
+
+
+def load_vehicle_snapshot(folder):
+    """讀取資料夾中連續錄製的車輛位置，合成一份快照。讀不到的檔案直接略過。"""
+    results = [load_snapshot(path) for path in sorted(folder.glob(VEHICLE_SNAPSHOT_PATTERN))]
+    frames = [frame for result in results for frame in result["frames"]]
+    if not frames:
+        message = "快照檔無法讀取" if results else "沒有快照檔"
+        return make_result(KIND_NONE, [], None, message)
+    last = frames[-1]
+    return make_result(KIND_SNAPSHOT, last["rows"], last["fetched_at"], frames=frames)
 
 
 class LiveCache:
@@ -246,7 +268,10 @@ class LiveCache:
             self.error_message = str(error)
             self.next_call = self.clock() + RETRY_SECONDS
             return
-        self.last_success = make_result(KIND_LIVE, rows, get_taiwan_now())
+        fetched_at = get_taiwan_now()
+        old_frames = self.last_success["frames"] if self.last_success else []
+        frames = old_frames + [{"rows": rows, "fetched_at": fetched_at}]
+        self.last_success = make_result(KIND_LIVE, rows, fetched_at, frames=frames[-HISTORY_SIZE:])
         self.error_message = ""
         self.next_call = self.clock() + CACHE_SECONDS
 
@@ -274,7 +299,7 @@ class LiveCache:
 # 伺服器啟動時建立一次，所有使用者共用；這時只讀快照檔，不會連網
 _snapshot = load_snapshot(SNAPSHOT_PATH)
 _cache = LiveCache(_snapshot)
-_vehicle_snapshot = load_snapshot(VEHICLE_SNAPSHOT_PATH)
+_vehicle_snapshot = load_vehicle_snapshot(SNAPSHOT_DIR)
 _vehicle_cache = LiveCache(_vehicle_snapshot, request=request_vehicle_rows)
 
 
@@ -294,6 +319,7 @@ def get_live_data(use_snapshot=False):
         rows          TDX 原始資料列；所有人共用，只能讀取，不要修改
         fetched_at    取得資料的臺灣時間；沒有資料時是 None
         message       失敗原因；正常時是空字串
+        frames        最近幾次的結果，由舊到新，給 find_tracks() 使用
 
     kind 是 KIND_NONE 時，頁面只顯示班表。連線時可能要等幾秒。
     """
@@ -404,3 +430,25 @@ def find_vehicles(rows, reference):
         if old is None or vehicle["reported_at"] > old["reported_at"]:
             latest[vehicle["plate"]] = vehicle
     return sorted(latest.values(), key=lambda vehicle: vehicle["plate"])
+
+
+def find_tracks(frames, reference=None):
+    """整理每輛車依時間排列的位置，用來畫出連續移動。
+
+    frames 是 get_vehicle_data() 結果中的 frames。reference 是現在時間：只留現在還會顯示的車，
+    也不使用太久以前的結果。播放快照時不指定，每次結果都用當時的時間判斷。
+    回傳 dict：車牌對應到 read_vehicle() 結果的清單，由舊到新。
+    """
+    if reference is not None:
+        frames = [frame for frame in frames if reference - frame["fetched_at"] <= MAX_POSITION_AGE]
+    tracks = {}
+    for frame in frames:
+        for vehicle in find_vehicles(frame["rows"], frame["fetched_at"]):
+            track = tracks.setdefault(vehicle["plate"], [])
+            # 還沒有回報新位置，或時間比上一筆舊的，都不加入
+            if not track or vehicle["reported_at"] > track[-1]["reported_at"]:
+                track.append(vehicle)
+    if reference is None or not frames:
+        return tracks
+    shown = {vehicle["plate"] for vehicle in find_vehicles(frames[-1]["rows"], reference)}
+    return {plate: track for plate, track in tracks.items() if plate in shown}

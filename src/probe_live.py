@@ -6,7 +6,7 @@
     python src/probe_live.py                只顯示計畫，不連網
     python src/probe_live.py run 2          呼叫 TDX 2 次，中間間隔 65 秒
     python src/probe_live.py run 1          呼叫 TDX 1 次（備用）
-    python src/probe_live.py run 2 a1       改查車輛位置，次數一樣可以是 1 或 2
+    python src/probe_live.py run 2 a1       改查車輛位置，次數可以是 1 到 10（錄製連續移動的快照用）
     python src/probe_live.py show 檔案...   重新整理已存的檔案，不連網
 
 每次呼叫的原始回應會先存到 data/raw/，檔名含時間，不會覆蓋舊檔。
@@ -54,6 +54,9 @@ DATASETS = {
     "n1": (LIVE_PATH, LIVE_COLUMNS, "live_n1"),
     "a1": (VEHICLE_PATH, VEHICLE_COLUMNS, "live_a1"),
 }
+
+# 每種資料一次最多呼叫幾次，避免打錯數字用掉太多額度
+MAX_COUNTS = {"n1": 2, "a1": 10}
 
 # 比預定的 60 秒快取稍長，用來觀察資料多久更新一次
 SECONDS_BETWEEN_PROBES = 65
@@ -270,6 +273,18 @@ def probe(count, dataset="n1"):
     return paths
 
 
+def read_run_arguments(arguments):
+    """解讀 run 後面的次數與資料種類，不符合用法時回傳 None。"""
+    if len(arguments) == 2:
+        arguments = arguments + ["n1"]
+    if len(arguments) != 3 or arguments[0] != "run" or arguments[2] not in DATASETS:
+        return None
+    allowed = [str(count) for count in range(1, MAX_COUNTS[arguments[2]] + 1)]
+    if arguments[1] not in allowed:
+        return None
+    return int(arguments[1]), arguments[2]
+
+
 def show_plan():
     """顯示用法與要查詢的路線，不連網。"""
     print(__doc__)
@@ -280,10 +295,9 @@ def show_plan():
 def main():
     arguments = sys.argv[1:]
     try:
-        if arguments in (["run", "1"], ["run", "2"]):
-            probe(int(arguments[1]))
-        elif arguments in (["run", "1", "a1"], ["run", "2", "a1"]):
-            probe(int(arguments[1]), "a1")
+        run_arguments = read_run_arguments(arguments)
+        if run_arguments:
+            probe(*run_arguments)
         elif len(arguments) >= 2 and arguments[0] == "show":
             show_files([Path(item) for item in arguments[1:]])
         else:
