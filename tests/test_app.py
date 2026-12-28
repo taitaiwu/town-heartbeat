@@ -611,9 +611,9 @@ class ProfileTest(unittest.TestCase):
 
     def test_default_town(self):
         box, text = self.show()
-        for expected in ("大城鄉　52.0 歲", "14,146 人，5 年瘦了 12.2%", "57 人", "238 人", "4.2 人", "−28.7%",
-                         "39 班", "全縣第 14 名（由多到少）", "4.9%", "西港派出所", "5 年前是 5 所",
-                         "對照：員林市 44.0 歲", "全縣並列第 1 名（由少到多）", "消防分隊", "不是即時資料"):
+        for expected in ("大城鄉　52.0 歲", "14,146 人，5 年瘦了 12.2%", "「瘦了」指人口減少", "病歷摘要", "57 人", "238 人", "4.2 人", "−28.7%",
+                         "39 班", "全縣居中，第 13 少", "4.9%", "西港派出所", "5 年前是 5 所",
+                         "對照：員林市 44.0 歲", "全縣並列最少", "消防分隊", "不是即時資料"):
             self.assertIn(expected, text)
         click_button(box, "查大城鄉的今晚末班車")
         self.assertEqual(self.found, ["大城鄉"])
@@ -631,19 +631,44 @@ class ProfileTest(unittest.TestCase):
     def test_population_growth_and_no_compare(self):
         box, text = self.show(town="大村鄉")
         self.assertIn("5 年胖了 1.2%", text)
+        self.assertIn("「胖了」指人口增加", text)
         self.assertNotIn("對照：", self.choose(box, "和誰對照？", app.NO_COMPARE))
         # 和自己對照時，只顯示一欄
         self.assertNotIn("對照：", self.choose(box, "和誰對照？", "大村鄉"))
 
     def test_fire_stations_are_not_ranked(self):
-        rows = {row[0]: row for rows in app.PROFILE_SECTIONS.values() for row in rows}
+        rows = {row[0]: row for row in app.BASIC_ROWS}
         self.assertIsNone(rows["消防分隊"][2])
 
     def test_rank_with_ties(self):
         values = {"甲": {"n": 3}, "乙": {"n": 3}, "丙": {"n": 1}}
-        self.assertEqual(app.describe_rank(values, "甲", "n", "由多到少", True), "全縣並列第 1 名（由多到少）")
-        self.assertEqual(app.describe_rank(values, "丙", "n", "由多到少", True), "全縣第 3 名（由多到少）")
-        self.assertEqual(app.describe_rank(values, "丙", "n", "由少到多", False), "全縣第 1 名（由少到多）")
+        self.assertEqual(app.describe_rank(values, "甲", "n", "多少"), "全縣並列最多")
+        self.assertEqual(app.describe_rank(values, "丙", "n", "多少"), "全縣最少")
+
+    def test_rank_counts_from_the_nearer_end(self):
+        values = {str(number): {"n": number} for number in range(1, 27)}
+        for town, expected in (("26", "全縣最高"), ("23", "全縣第 4 高"), ("4", "全縣第 4 低"), ("13", "全縣居中，第 13 低")):
+            self.assertEqual(app.describe_rank(values, town, "n", "高低"), expected)
+
+    def test_rank_of_changes(self):
+        """增加的不能寫成減幅，只和同方向的比較。"""
+        values = {"甲": {"n": -0.2}, "乙": {"n": -0.1}, "丙": {"n": 0.1}, "丁": {"n": 0.3}}
+        for town, expected in (("甲", "減幅全縣最大"), ("乙", "減幅全縣最小"), ("丙", "增幅全縣第 2 大")):
+            self.assertEqual(app.describe_rank(values, town, "n", "增減"), expected)
+
+    def test_summary(self):
+        values = app.get_town_values(MONDAY)
+        self.assertEqual(
+            [sentence for _, sentence in app.make_summary(values, "大城鄉")],
+            [
+                "5 年少了 12.2%，減幅全縣最大。",
+                "每出生 1 人，有 4.2 人過世，比例全縣最高。",
+                "平日晚上 7 點後，有 4.9% 的土地在有車的站牌 500 公尺內，全縣最低。",
+            ],
+        )
+        self.assertEqual(app.make_summary(values, "大村鄉")[0][1], "5 年多了 1.2%，增幅全縣最大。")
+        for town in app.TOWNS:
+            self.assertEqual(len(app.make_summary(values, town)), 3)
 
     def test_heart_stops_when_expired(self):
         def is_beating(box):

@@ -49,6 +49,10 @@ THEME_CSS = """
 .page .card-title { font-size: 20px; font-weight: 700; color: #111827; }
 .page .note { color: #5b6472; font-size: 14px; line-height: 1.6; }
 .page .bus-card { border: 1px solid #e5e7eb; border-left: 5px solid #f2b544; border-radius: 8px; padding: 12px 16px; }
+.page .profile-summary {
+    display: flex; flex-direction: column; gap: 8px; line-height: 1.6;
+    background: #fdf6e7; border-left: 5px solid #f2b544; border-radius: 8px; padding: 12px 16px;
+}
 .page .live-card { border-left: 5px solid #1976d2; }
 
 /* 四個頁面按鈕：要放進手機寬度，所以縮小左右留白 */
@@ -1255,13 +1259,35 @@ def get_town_values(today):
     return values
 
 
-def describe_rank(values, town, name, order, highest_first):
-    """寫出某個項目在全縣的名次。數字相同時名次並列。"""
+def describe_rank(values, town, name, words):
+    """用白話寫出某個項目在全縣的位置，例如「全縣最低」「全縣第 4 低」。
+
+    words 是比較用的一對字：「多少」「高低」「大小」。增減率用「增減」，
+    只和同樣增加（或同樣減少）的鄉鎮市比較幅度。
+    """
     number = values[town][name]
     others = [row[name] for row in values.values()]
-    ahead = sum(other > number if highest_first else other < number for other in others)
+    prefix = ""
+    if words == "增減":
+        prefix = "減幅" if number < 0 else "增幅"
+        others = [abs(other) for other in others if (other < 0) == (number < 0)]
+        number = abs(number)
+        words = "大小"
+
+    from_top = sum(other > number for other in others) + 1
+    from_bottom = sum(other < number for other in others) + 1
+    # 從比較近的一端數起，讀者不必自己換算。
+    # 人口增加的鄉鎮市很少，寫「增幅最小」會讓人誤會，所以增幅一律從最大的數起
+    if from_top <= from_bottom or prefix == "增幅":
+        place, word = from_top, words[0]
+    else:
+        place, word = from_bottom, words[1]
     tied = "並列" if others.count(number) > 1 else ""
-    return f"全縣{tied}第 {ahead + 1} 名（{order}）"
+    if place == 1:
+        return f"{prefix}全縣{tied}最{word}"
+    # 前三分之一與後三分之一以外的，算是居中
+    middle = "居中，" if place > len(others) / 3 and prefix != "增幅" else ""
+    return f"{prefix}全縣{middle}{tied}第 {place} {word}"
 
 
 def format_change(change):
@@ -1275,40 +1301,72 @@ def describe_weight(change):
     return f"5 年{verb} {abs(change):.1%}"
 
 
-# 鄉鎮病歷的各個段落。每一項是：名稱、把數字寫成文字的函式、排名用的欄位、排列順序、是否由大到小。
-# 不排名的項目，後三個寫 None
+def make_summary(values, town):
+    """病歷摘要：用三句話寫出人口、新生兒與入夜後的公車。每個鄉鎮市都寫同樣三項，只陳述數字。"""
+    row = values[town]
+    change = row["population_change"]
+    verb = "少了" if change < 0 else "多了"
+    return [
+        ("人口", f"5 年{verb} {abs(change):.1%}，{describe_rank(values, town, 'population_change', '增減')}。"),
+        (
+            "新生兒",
+            f"每出生 1 人，有 {row['death_ratio']:.1f} 人過世，"
+            f"比例{describe_rank(values, town, 'death_ratio', '高低')}。",
+        ),
+        (
+            "天黑以後",
+            f"平日晚上 7 點後，有 {row['area_evening']:.1%} 的土地在有車的站牌 500 公尺內，"
+            f"{describe_rank(values, town, 'area_evening', '高低')}。",
+        ),
+    ]
+
+
+# 鄉鎮病歷的各個段落。每一項是：名稱、把數字寫成文字的函式、比較用的欄位、比較用的一對字。
+# 不和全縣比較的項目，後兩個寫 None
 PROFILE_SECTIONS = {
+    "天黑以後": [
+        ("公車服務範圍，平日全天", lambda row: f"{row['area_all_day']:.1%}", None, None),
+        ("公車服務範圍，平日 19:00 後", lambda row: f"{row['area_evening']:.1%}", "area_evening", "高低"),
+        ("登記平日夜診的診所", lambda row: f"{row['evening_clinics']} 家", "evening_clinics", "多少"),
+    ],
     "新生與告別": [
-        ("一年出生", lambda row: f"{row['births']:,} 人", None, None, None),
-        ("一年死亡", lambda row: f"{row['deaths']:,} 人", None, None, None),
-        ("每迎來 1 個新生兒，送走", lambda row: f"{row['death_ratio']:.1f} 人", "death_ratio", "由多到少", True),
+        ("一年出生", lambda row: f"{row['births']:,} 人", None, None),
+        ("一年死亡", lambda row: f"{row['deaths']:,} 人", None, None),
+        ("每迎來 1 個新生兒，送走", lambda row: f"{row['death_ratio']:.1f} 人", "death_ratio", "多少"),
     ],
     "童年": [
-        ("0–5 歲人口 5 年增減", lambda row: format_change(row["young_change"]), "young_change", "減幅由大到小", False),
-        ("國小學生 5 年增減", lambda row: format_change(row["student_change"]), "student_change", "減幅由大到小", False),
-        ("有學生的國小", lambda row: f"{row['schools']} 所", None, None, None),
-    ],
-    "天黑以後": [
-        ("公車服務範圍，平日全天", lambda row: f"{row['area_all_day']:.1%}", None, None, None),
-        ("公車服務範圍，平日 19:00 後", lambda row: f"{row['area_evening']:.1%}", "area_evening", "由小到大", False),
-        ("登記平日夜診的診所", lambda row: f"{row['evening_clinics']} 家", "evening_clinics", "由少到多", False),
-    ],
-    "基本資料": [
-        ("診所", lambda row: f"{row['clinics']} 家", None, None, None),
-        ("每千人診所", lambda row: f"{row['clinic_rate']:.2f} 家", "clinic_rate", "由少到多", False),
-        ("牙醫診所", lambda row: f"{row['dental_clinics']} 家", None, None, None),
-        ("消防分隊", lambda row: f"{row['fire_stations']} 個", None, None, None),
+        ("0–5 歲人口 5 年增減", lambda row: format_change(row["young_change"]), "young_change", "增減"),
+        ("國小學生 5 年增減", lambda row: format_change(row["student_change"]), "student_change", "增減"),
+        ("有學生的國小", lambda row: f"{row['schools']} 所", None, None),
     ],
 }
+# 次要的資料，預設收合
+BASIC_ROWS = [
+    ("診所", lambda row: f"{row['clinics']} 家", None, None),
+    ("每千人診所", lambda row: f"{row['clinic_rate']:.2f} 家", "clinic_rate", "多少"),
+    ("牙醫診所", lambda row: f"{row['dental_clinics']} 家", None, None),
+    ("消防分隊", lambda row: f"{row['fire_stations']} 個", None, None),
+]
 HEART_ROWS = [
-    ("今天的班次", lambda row: f"{row['trips']} 班", None, None, None),
-    ("每千人班次", lambda row: f"{row['trip_rate']:.1f} 班", "trip_rate", "由多到少", True),
+    ("今天的班次", lambda row: f"{row['trips']} 班", None, None),
+    ("每千人班次", lambda row: f"{row['trip_rate']:.1f} 班", "trip_rate", "多少"),
 ]
 
 
 @solara.component
+def ProfileSummary(values, town):
+    """病歷摘要，放在最上面，讓讀者先看到重點。"""
+    with solara.Div(classes=["profile-summary"]):
+        solara.Text("病歷摘要", style={"font-weight": "bold"})
+        for title, sentence in make_summary(values, town):
+            with solara.Div():
+                solara.Text(f"{title}：", style={"font-weight": "bold"})
+                solara.Text(sentence)
+
+
+@solara.component
 def ProfileTable(rows, values, town, compare):
-    """一個段落的表格：項目與名次、選定的鄉鎮市、對照的鄉鎮市。"""
+    """一個段落的表格：項目與全縣位置、選定的鄉鎮市、對照的鄉鎮市。"""
     # 數字欄固定寬度，各段落的表格才會對齊
     number_style = "width: 84px; text-align: right; white-space: nowrap; padding: 6px 0; vertical-align: top;"
     towns = [town] + ([compare] if compare else [])
@@ -1318,10 +1376,10 @@ def ProfileTable(rows, values, town, compare):
         header.append(solara.v.Html(tag="th", children=[name], style_=number_style))
     lines = [solara.v.Html(tag="tr", children=header)]
 
-    for label, format_value, rank_name, order, highest_first in rows:
+    for label, format_value, rank_name, words in rows:
         title = [label]
         if rank_name:
-            rank = describe_rank(values, town, rank_name, order, highest_first)
+            rank = describe_rank(values, town, rank_name, words)
             title.append(solara.v.Html(tag="div", children=[rank], style_="font-size: 13px; color: #666;"))
         cells = [solara.v.Html(tag="td", children=title, style_="padding: 6px 0;")]
         for name in towns:
@@ -1381,11 +1439,12 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
                     with solara.Column(gap="0px"):
                         solara.Text(f"{town}　{row['median_age']:.1f} 歲", style={"font-size": "24px", "font-weight": "bold"})
                         solara.Text(f"{row['population']:,} 人，{describe_weight(row['population_change'])}")
+                weight_note = "「瘦了」指人口減少" if row["population_change"] < 0 else "「胖了」指人口增加"
                 solara.Text(
-                    f"年齡：{describe_rank(values, town, 'median_age', '由高到低', True)}｜"
-                    f"體重：{describe_rank(values, town, 'population_change', '減幅由大到小', False)}",
+                    f"歲數是年齡中位數，{describe_rank(values, town, 'median_age', '高低')}；{weight_note}。",
                     style={"font-size": "13px", "color": "#666"},
                 )
+                ProfileSummary(values, town)
                 if compare:
                     other = values[compare]
                     solara.Text(
@@ -1412,6 +1471,9 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
                             solara.Text(SCHOOL_NOTES[town])
                     if title == "天黑以後" and town in POLICE_NOTES:
                         solara.Text(f"{POLICE_NOTES[town]}自 2026 年 8 月 1 日起，每日午夜至上午 8 時不駐警，仍可撥 110。")
+            with solara.Column(classes=["clear"]):
+                with solara.Details("基本資料：診所、牙醫、消防分隊"):
+                    ProfileTable(BASIC_ROWS, values, town, compare)
 
     with solara.Column(classes=["card"]):
         solara.Markdown("### 資料來源與時間\n" + PROFILE_SOURCES.format(clinic_date=row["clinic_date"], data_date=data_date))
