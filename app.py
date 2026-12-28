@@ -167,8 +167,7 @@ POPULATIONS = {
     "溪州鄉": 27248,
 }
 
-# 「鄉鎮心跳」一開始比較的鄉鎮，最多同時比較 3 個，手機才放得下
-DEFAULT_HEART_TOWNS = ["大城鄉", "芳苑鄉", "竹塘鄉"]
+# 「鄉鎮心跳」沒有選擇時列出全縣；選擇後最多同時比較 3 個，手機才放得下
 MAX_HEART_TOWNS = 3
 
 # 每千人每有 1 班車，愛心每分鐘跳幾下。
@@ -191,6 +190,8 @@ HEART_CSS = """
     15% { transform: scale(1.25); }
 }
 .town-heart { font-size: 40px; line-height: 1.3; }
+.heart-row { display: flex; gap: 8px; }
+.heart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 20px 8px; }
 @media (prefers-reduced-motion: reduce) {
     .town-heart { animation: none !important; }
 }
@@ -1129,18 +1130,33 @@ def TownHeart(town, trips, beating, status):
 
 
 @solara.component
-def HeartComparison(trips_by_town, counts, now, expired):
-    """並列選定鄉鎮市的愛心、心電圖與最晚一班。"""
-    today = now.date()
-    now_minutes = now.hour * 60 + now.minute
-    with solara.Div(style={"display": "flex", "gap": "8px"}):
+def HeartList(trips_by_town, counts, now, expired, layout):
+    """依序放上各鄉鎮市的愛心。layout 是排列方式的 CSS 名稱：heart-row 或 heart-grid。"""
+    tomorrow = now.date() + timedelta(days=1)
+    # 容器要放在這個元件裡；放在外面的話，Solara 會再包一層，愛心就會排成一直行
+    with solara.Div(classes=[layout]):
         for town, trips in trips_by_town.items():
-            next_trips = timetable.list_town_trips(town, today + timedelta(days=1))
+            next_trips = timetable.list_town_trips(town, tomorrow)
             beating, status = get_heart_status(trips, next_trips, now, counts[town]["untimed_count"])
             if expired:
                 # 班表過期後，不再判斷現在有沒有車
                 beating, status = False, ""
             TownHeart(town, trips, beating, status)
+
+
+@solara.component
+def HeartOverview(trips_by_town, counts, now, expired):
+    """還沒選擇鄉鎮市時，用格子列出全縣的愛心。"""
+    solara.Text("下面是全縣 26 個鄉鎮市。選擇 1 到 3 個，可以看 24 小時心電圖。")
+    HeartList(trips_by_town, counts, now, expired, layout="heart-grid")
+
+
+@solara.component
+def HeartComparison(trips_by_town, counts, now, expired):
+    """並列選定鄉鎮市的愛心、心電圖與最晚一班。"""
+    today = now.date()
+    now_minutes = now.hour * 60 + now.minute
+    HeartList(trips_by_town, counts, now, expired, layout="heart-row")
 
     figure = make_heartbeat_figure(trips_by_town, now_minutes)
     Chart(figure, dependencies=[today, now_minutes, list(trips_by_town)])
@@ -1162,7 +1178,8 @@ def TownRanking(counts, metric, on_metric, selected, today):
     solara.ToggleButtonsSingle(value=metric, values=[METRIC_RATE, METRIC_COUNT], on_value=on_metric)
     figure = make_ranking_figure(counts, metric, selected)
     Chart(figure, dependencies=[today, metric, selected])
-    solara.Text("橘色是上面正在比較的鄉鎮市。")
+    if selected:
+        solara.Text("橘色是正在比較的鄉鎮市。")
     untimed = describe_untimed(counts)
     if untimed:
         solara.Text(f"有些班次缺少時刻，沒有計入，實際班次可能更多：{untimed}。")
@@ -1170,11 +1187,11 @@ def TownRanking(counts, metric, on_metric, selected, today):
 
 @solara.component
 def TownHeartbeats(now, data_date, expired, on_refresh):
-    """鄉鎮心跳：比較選定鄉鎮市的班次，並列出全縣 26 個鄉鎮市的長條圖。"""
-    towns, set_towns = solara.use_state(DEFAULT_HEART_TOWNS)
+    """鄉鎮心跳：列出全縣或比較選定鄉鎮市的班次，並畫出全縣排名的長條圖。"""
+    towns, set_towns = solara.use_state([])
     metric, set_metric = solara.use_state(METRIC_RATE)
     today = now.date()
-    trips_by_town = {town: timetable.list_town_trips(town, today) for town in towns}
+    trips_by_town = {town: timetable.list_town_trips(town, today) for town in towns or TOWNS}
     # 沒有任何班次的鄉鎮市不會出現在查詢結果，要補上 0
     counts = {town: {"town": town, "trip_count": 0, "untimed_count": 0} for town in TOWNS}
     counts.update({row["town"]: row for row in timetable.list_town_counts(today)})
@@ -1189,7 +1206,7 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
         event_refresh=lambda *_: on_refresh(),
     )
     solara.Style(HEART_CSS)
-    # 手機上由上往下排；電腦上左邊比較選定的鄉鎮市，右邊是全縣排名
+    # 手機上由上往下排；電腦上左邊是全縣或選定的鄉鎮市，右邊是全縣排名
     with solara.Div(classes=["two-columns", "heart-layout"]):
         with solara.Column(classes=["card"]):
             solara.Text("今天，每個鄉鎮市的心跳有多快？", classes=["card-title"])
@@ -1205,7 +1222,7 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
             if towns:
                 HeartComparison(trips_by_town, counts, now, expired)
             else:
-                solara.Info("請至少選擇一個鄉鎮市。")
+                HeartOverview(trips_by_town, counts, now, expired)
         with solara.Column(classes=["card"]):
             TownRanking(counts, metric, set_metric, towns, today)
 

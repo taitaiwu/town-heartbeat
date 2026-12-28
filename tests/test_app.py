@@ -482,11 +482,25 @@ class BusLayerTest(unittest.TestCase):
 class HeartbeatTest(unittest.TestCase):
     """檢查鄉鎮心跳。"""
 
-    def show(self, now, expired=False):
+    def show(self, now, expired=False, towns=("大城鄉", "芳苑鄉", "竹塘鄉")):
         element = app.TownHeartbeats(now, date(2026, 12, 25), expired, on_refresh=lambda: None)
         box, rc = solara.render(element, handle_error=False)
         self.addCleanup(rc.close)
+        if towns:
+            self.choose(box, towns)
         return box, get_text(box)
+
+    def choose(self, box, towns):
+        menu = next(item for item in list_widgets(box) if "最多 3 個" in str(getattr(item, "label", "")))
+        menu.v_model = list(towns)
+
+    def count_hearts(self, box):
+        return sum("town-heart" in str(getattr(item, "class_", "")).split() for item in list_widgets(box))
+
+    def count_in_layout(self, box, name):
+        """直接放在排列容器裡的愛心數；多包一層時會變成 1，畫面就會排成一直行。"""
+        layout = next(item for item in list_widgets(box) if name in str(getattr(item, "class_", "")).split())
+        return len(layout.children)
 
     def count_beating(self, box):
         return sum("animation" in str(getattr(item, "style_", "")) for item in list_widgets(box))
@@ -541,17 +555,29 @@ class HeartbeatTest(unittest.TestCase):
             self.assertEqual(bars.y[-1], first)
             self.assertEqual(bars.marker.color.count(app.HEART_COLOR), 1)
 
+    def test_whole_county_before_choosing(self):
+        """還沒選擇時列出 26 個鄉鎮市，不畫心電圖；過期時都不跳。"""
+        box, text = self.show(taiwan_time(MONDAY, 12, 0), towns=())
+        self.assertEqual(self.count_hearts(box), 26)
+        self.assertEqual(self.count_in_layout(box, "heart-grid"), 26)
+        self.assertEqual(self.count_beating(box), 26)
+        self.assertNotIn("正在比較", text)
+        self.assertNotIn("最晚一班：", text)
+        box, _ = self.show(taiwan_time(MONDAY, 12, 0), expired=True, towns=())
+        self.assertEqual(self.count_hearts(box), 26)
+        self.assertEqual(self.count_beating(box), 0)
+
     def test_choose_other_towns(self):
         box, _ = self.show(taiwan_time(MONDAY, 12, 0))
-        menu = next(item for item in list_widgets(box) if "最多 3 個" in str(getattr(item, "label", "")))
-        menu.v_model = ["大城鄉", "芳苑鄉", "竹塘鄉", "福興鄉"]
+        self.assertEqual(self.count_in_layout(box, "heart-row"), 3)
+        self.choose(box, ["大城鄉", "芳苑鄉", "竹塘鄉", "福興鄉"])
         text = get_text(box)
         self.assertIn("福興鄉最晚一班", text)
         self.assertIn("福興鄉另有 28 班車缺少時刻", text)
         self.assertNotIn("大城鄉最晚一班", text)
-        menu = next(item for item in list_widgets(box) if "最多 3 個" in str(getattr(item, "label", "")))
-        menu.v_model = []
-        self.assertIn("請至少選擇一個鄉鎮市", get_text(box))
+        # 清空選擇後，回到全縣
+        self.choose(box, [])
+        self.assertEqual(self.count_hearts(box), 26)
 
     def test_expired_does_not_beat(self):
         box, text = self.show(taiwan_time(date(2027, 1, 25), 12, 0), expired=True)
