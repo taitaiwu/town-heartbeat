@@ -19,7 +19,7 @@
 - `src/`：手動執行的資料處理程式（下載與整理班表、空間分析、實測即時 API），App 不會用到
 - `tests/`：自動測試，執行 `py -3.13 -m unittest discover -s tests -v`
 - `data/timetable/`：整理好的班表 Parquet 檔
-- `data/snapshot/`（尚未建立）：即時資料的快照，`live_n1.json` 是到站；`live_a1_日期_時間.json` 是連續錄製的車輛位置，可以有好幾份，App 會依序播放
+- `data/snapshot/`：即時資料的快照，`live_n1.json` 是到站；`live_a1_日期_時間.json` 是連續錄製的車輛位置，可以有好幾份，App 會依序播放
 - `data/spatial/`：鄉鎮界與空間分析結果；更新班表後要重跑 `src/build_spatial.py`
 - `data/profile/`：鄉鎮病歷的人口、學校、診所與消防分隊；由 `src/download_profile.py` 下載、`src/build_profile.py` 整理
 - `data/raw/`：TDX 原始回應與圖資，只留在本機，不進 git
