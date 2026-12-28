@@ -61,7 +61,7 @@
 | 公路客運預估到站（N1） | 交通部運輸資料流通服務平臺（TDX） | 即時查詢，頁面顯示取得時間 | [TDX 資料授權條款](https://tdx.transportdata.tw/term) |
 | 公路客運動態定時資料（A1，車輛位置） | 交通部運輸資料流通服務平臺（TDX） | 即時查詢，頁面顯示取得時間 | [TDX 資料授權條款](https://tdx.transportdata.tw/term) |
 | 鄉鎮市區界線（`TOWN_MOI_1140318`） | [內政部國土測繪中心](https://data.gov.tw/dataset/7441) | 圖資版本 1140318 | [政府資料開放授權條款第 1 版](https://data.gov.tw/license) |
-| 公車地圖的底圖（臺灣通用電子地圖） | [內政部國土測繪中心](https://maps.nlsc.gov.tw/) | 使用時由瀏覽器線上載入 | 使用規定待確認 |
+| 公車地圖的底圖（臺灣通用電子地圖） | [內政部國土測繪中心](https://maps.nlsc.gov.tw/) | 使用時由瀏覽器線上載入 | [國土測繪圖資服務雲服務使用條款](https://maps.nlsc.gov.tw/pro/use_clause.jsp)：免費、免申請，須標示來源，不得大量下載 |
 | 鄉鎮面積與人口 | [彰化縣政府主計處人口速報](https://ctrl.chcg.gov.tw/files/16_20260112145108016_彰化縣114年12月人口速報-修(11.3).pdf) | 2025 年 12 月 | 政府資料開放授權條款第 1 版（[縣府網站資料開放宣告](https://www.chcg.gov.tw/ch2/copyright.aspx)） |
 | 單一年齡人口（`ODRP014`） | [內政部戶政司](https://data.gov.tw/dataset/77132) | 2020 年與 2025 年 12 月底 | [政府資料開放授權條款第 1 版](https://data.gov.tw/license) |
 | 出生與死亡數（`ODRP010`） | [內政部戶政司](https://data.gov.tw/dataset/77140) | 2025 年 2 月至 2026 年 1 月 | [政府資料開放授權條款第 1 版](https://data.gov.tw/license) |

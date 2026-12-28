@@ -306,7 +306,7 @@ def Countdown(next_ms, next_estimated, last_ms, last_estimated, event_refresh):
 
 
 @solara.component_vue("bus_map.vue")
-def BusMap(areas, towns, stops, bounds, buses, height, color, event_refresh, event_failed):
+def BusMap(areas, towns, stops, names, show_base, bounds, buses, height, color, event_refresh, event_failed):
     """有街道底圖、公車連續移動的地圖，畫面與動畫寫在 bus_map.vue。"""
 
 
@@ -784,6 +784,15 @@ def list_stop_points(day_type, period):
     return sorted(points, key=lambda point: point[3])
 
 
+def list_town_names():
+    """列出鄉鎮市名稱在地圖上的位置。名稱省略最後的鄉、鎮、市，避免太擠。"""
+    names = []
+    for town in TOWNS:
+        lon, lat = get_town_center(town)
+        names.append([lat, lon, town[:-1]])
+    return names
+
+
 def get_refresh_seconds(data, now):
     """幾秒後要再更新公車位置：等共用快取過期，太早更新只會拿到同一份資料。"""
     if data is None or data["kind"] != live.KIND_LIVE:
@@ -885,6 +894,7 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
     # 瀏覽器無法下載 Leaflet 時，改用 Plotly 地圖顯示公車，每分鐘更新一次
     map_failed, set_map_failed = solara.use_state(False)
     use_bus_map = show_buses and not map_failed
+    show_base, set_show_base = solara.use_state(True)
     height = MAP_HEIGHT_WIDE if screen_width >= WIDE_SCREEN else MAP_HEIGHT
 
     # 開關關閉時不取得資料，節省 TDX 額度。now 每分鐘改變一次，才會重新取得
@@ -902,6 +912,7 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
     )
     areas = solara.use_memo(lambda: list_features("服務範圍", day_type, period), [day_type, period])
     towns = solara.use_memo(lambda: list_features("鄉鎮界"), [])
+    names = solara.use_memo(list_town_names, [])
     stop_points = solara.use_memo(lambda: list_stop_points(day_type, period), [day_type, period])
 
     def switch_buses(value):
@@ -922,8 +933,8 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
             if use_bus_map:
                 (left, right), (bottom, top) = get_map_bounds(focus)
                 BusMap(
-                    areas=areas, towns=towns, stops=stop_points, bounds=[[bottom, left], [top, right]],
-                    buses=make_bus_data(data, now), height=height, color=BUS_COLOR,
+                    areas=areas, towns=towns, stops=stop_points, names=names, show_base=show_base,
+                    bounds=[[bottom, left], [top, right]], buses=make_bus_data(data, now), height=height, color=BUS_COLOR,
                     event_refresh=lambda *_: on_refresh(), event_failed=lambda *_: set_map_failed(True),
                 )
             else:
@@ -931,6 +942,8 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
 
         with solara.Column(classes=["card", "area-details"]):
             solara.Switch(label="顯示行駛中的公車（部分路線）", value=show_buses, on_value=switch_buses)
+            if use_bus_map:
+                solara.Switch(label="顯示街道底圖", value=show_base, on_value=set_show_base)
             if show_buses:
                 if map_failed:
                     solara.Warning("街道地圖無法載入，改用簡易地圖，公車每分鐘更新一次位置。")

@@ -451,6 +451,19 @@ class BusLayerTest(unittest.TestCase):
         self.assertIn("改用簡易地圖", text)
         self.assertFalse(any(hasattr(item, "stops") for item in list_widgets(box)))
 
+    def test_base_map_can_be_switched_off(self):
+        box = self.show(live.make_result(live.KIND_LIVE, self.make_rows(), self.NOW))
+        self.assertNotIn("顯示街道底圖", [getattr(item, "label", "") for item in list_widgets(box)])
+        self.turn_on(box, "資料種類：即時")
+        bus_map = next(item for item in list_widgets(box) if hasattr(item, "show_base"))
+        self.assertTrue(bus_map.show_base)
+        switch = next(item for item in list_widgets(box) if getattr(item, "label", "") == "顯示街道底圖")
+        switch.v_model = False
+        self.assertFalse(bus_map.show_base)
+        # 切換底圖不會多查一次 TDX
+        self.assertEqual(self.calls, [False])
+        self.assertEqual(len(bus_map.names), 26)
+
     def test_street_map_layers(self):
         self.assertEqual(len(app.list_features("鄉鎮界")["features"]), 26)
         for day_type in app.DAY_TYPES:

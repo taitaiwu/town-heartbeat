@@ -15,6 +15,8 @@ module.exports = {
   // app.py 傳進來的值：
   //   areas、towns  服務範圍與鄉鎮市界（GeoJSON）
   //   stops         站牌，每個是 [緯度, 經度, 站名, 這個時段是否有車]
+  //   names         鄉鎮市名稱，每個是 [緯度, 經度, 名稱]，關閉底圖時才顯示
+  //   show_base     是否顯示街道底圖
   //   bounds        要顯示的範圍 [[南, 西], [北, 東]]
   //   buses         tracks（每輛車的位置）、server_now、refresh_ms、delay_ms、replay
   //   height、color
@@ -46,6 +48,7 @@ module.exports = {
     areas() { this.drawAreas(); },
     stops() { this.drawStops(); },
     bounds() { this.fitMap(); },
+    show_base() { this.switchBase(); },
     buses() { this.receiveBuses(); },
   },
 
@@ -100,11 +103,15 @@ module.exports = {
 
     createMap() {
       const L = this.L;
-      this.map = L.map(this.$refs.map, { preferCanvas: true });
-      L.tileLayer("https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}", {
+      this.map = L.map(this.$refs.map, { preferCanvas: true, zoomSnap: 0.5 });
+      // 鄉鎮市名稱放在站牌上面、公車（600）下面
+      this.map.createPane("names").style.zIndex = 550;
+      this.baseLayer = L.tileLayer("https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}", {
         maxZoom: 19,
         attribution: '底圖：<a href="https://maps.nlsc.gov.tw/" target="_blank" rel="noopener">內政部國土測繪中心</a>',
-      }).addTo(this.map);
+      });
+      this.nameLayer = this.makeNames();
+      this.switchBase();
       this.fitMap();
       L.geoJSON(this.towns, { style: { color: "#555", weight: 1.5, fill: false }, interactive: false }).addTo(this.map);
       this.areaLayer = L.layerGroup().addTo(this.map);
@@ -119,6 +126,34 @@ module.exports = {
       // 視窗或欄位寬度改變時，請 Leaflet 重新計算大小
       this.sizeObserver = new ResizeObserver(() => this.map && this.map.invalidateSize());
       this.sizeObserver.observe(this.$refs.map);
+    },
+
+    // 底圖上已經有地名，所以名稱只在關閉底圖時顯示
+    makeNames() {
+      const layer = this.L.layerGroup();
+      for (const [lat, lon, name] of this.names) {
+        const label = this.makeLabel([name]);
+        this.L.tooltip([lat, lon], {
+          permanent: true, direction: "center", className: "bus-map-name", pane: "names",
+        })
+          .setContent(label)
+          .addTo(layer);
+      }
+      return layer;
+    },
+
+    // 關閉底圖時，瀏覽器也不會再下載圖磚，來源標示會跟著消失
+    switchBase() {
+      if (!this.map) {
+        return;
+      }
+      if (this.show_base) {
+        this.nameLayer.remove();
+        this.baseLayer.addTo(this.map);
+      } else {
+        this.baseLayer.remove();
+        this.nameLayer.addTo(this.map);
+      }
     },
 
     fitMap() {
@@ -299,6 +334,12 @@ module.exports = {
 
 <style id="bus-map-style">
 /* 建立自己的圖層順序，地圖才不會蓋住下拉選單 */
+.bus-map.leaflet-container { background: white; }
+/* 白邊讓文字疊在橘色範圍上也看得清楚；前面加 .bus-map 才能蓋過 Leaflet 的樣式 */
+.bus-map .bus-map-name {
+  background: none; border: none; box-shadow: none; padding: 0; color: #222; font-size: 12px; font-weight: 700;
+  text-shadow: -1px -1px 2px white, 1px -1px 2px white, -1px 1px 2px white, 1px 1px 2px white, 0 0 4px white;
+}
 .bus-map { width: 100%; z-index: 0; isolation: isolate; border-radius: 8px; }
 .bus-map-icon { background: none; border: none; }
 .bus-map-clock { margin-top: 6px; font-weight: 700; font-variant-numeric: tabular-nums; min-height: 24px; }
