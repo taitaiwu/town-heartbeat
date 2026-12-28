@@ -2,6 +2,7 @@
 你的家鄉，今晚幾點斷線？：彰化縣 26 個鄉鎮市的末班車 App。
 
 「今晚回家」（F-04、F-09）：選擇家鄉站與出發站，顯示即時到站、下一班車、末班車與倒數。
+「傳 LINE 給家人」（F-06）：在「今晚回家」產生訊息，由使用者自己選聊天室送出。
 「鄉鎮心跳」（F-05、F-11）：比較各鄉鎮市今天的班次，每一班車畫成一次心跳。
 「鄉鎮病歷」（F-07）：把一個鄉鎮市的人口、學校、班次與夜間服務放在同一頁，可和另一個鄉鎮市對照。
 「服務範圍地圖」（F-10、F-12）：比較全天與入夜後，有多少土地在公車站牌附近，也可以顯示行駛中的公車。
@@ -123,6 +124,21 @@ PHONES = {
     "南投客運": "049-298-4031",
     "和美鎮公所": "04-756-0620",
 }
+
+# 傳給家人的三種訊息
+MESSAGE_PICKUP = "請家人來接"
+MESSAGE_BOARDED = "我上車了"
+MESSAGE_ARRIVING = "快到站了"
+
+# 選單的最後一項：清單裡沒有搭乘的班次時使用，訊息不寫路線與時刻
+OTHER_RIDE = "其他班次（不寫時刻）"
+
+# 選單列出可能正在搭的車：最多提早 15 分鐘發車，到站時間最多過了 60 分鐘（公車可能誤點）
+RIDE_EARLY = timedelta(minutes=15)
+RIDE_LATE = timedelta(minutes=60)
+
+# 依班表再幾分鐘到站時，提醒使用者傳「快到站了」
+ARRIVING_SOON = timedelta(minutes=10)
 
 # 市區公車不在公路局的網站上，要到縣府網站自己選路線
 CITY_SOURCE = "TDX 市區公車每週班表"
@@ -298,9 +314,9 @@ def list_sub_routes():
 SUB_ROUTES = list_sub_routes()
 
 
-@solara.component_vue("components/liff_status.vue")
-def LiffStatus(liff_id):
-    """載入 LIFF SDK 並顯示初始化結果，畫面寫在 components/liff_status.vue。"""
+@solara.component_vue("components/line_share.vue")
+def LineShare(liff_id, text):
+    """預覽訊息並用 LINE 傳送，畫面寫在 components/line_share.vue。text 是空字串時不顯示。"""
 
 
 @solara.component_vue("components/screen_width.vue")
@@ -364,6 +380,11 @@ def get_shown_buses(result):
         if bus:
             buses[bus["trip_id"]] = bus
     return list(buses.values())
+
+
+def is_uncertain(result):
+    """當天有班次缺少時刻時，查到的最後一班不一定是末班車。"""
+    return any(trip["runs_today"] for trip in result["missing_trips"])
 
 
 def needs_holiday_warning(result):
@@ -568,8 +589,7 @@ def BusResult(result, now, expired, on_refresh):
     scheduled_bus, first_bus = result["last_scheduled_bus"], result["next_first_bus"]
 
     missing_trips = result["missing_trips"]
-    # 當天有班次缺少時刻時，查到的最後一班不一定是末班車
-    uncertain = any(trip["runs_today"] for trip in missing_trips)
+    uncertain = is_uncertain(result)
     last_title = "目前查得到的最晚一班" if uncertain else "末班車"
 
     # 沒有車可倒數時也要放這個元件，跨到隔天才會自動更新
@@ -611,6 +631,95 @@ def BusResult(result, now, expired, on_refresh):
     buses = get_shown_buses(result) + missing_trips
     if buses:
         ContactLinks(buses)
+
+
+def list_rides(origin, home, now):
+    """列出現在可能正在搭的車。回傳 dict：選單文字 → 班次。
+
+    過了午夜，前一天的車可能還在路上，所以兩天都要找。
+    選單文字只寫時刻、不寫日期，跨過午夜時已選的班次才不會消失。
+    """
+    today = now.date()
+    trips = timetable.get_departures(origin, home, today - timedelta(days=1))
+    trips += timetable.get_departures(origin, home, today)
+    rides = {}
+    for trip in trips:
+        if trip["departure"] <= now + RIDE_EARLY and trip["arrival"] >= now - RIDE_LATE:
+            label = f"{trip['departure']:%H:%M} {trip['sub_route_name']} 往{trip['destination']}"
+            rides[label] = trip
+    return rides
+
+
+def make_pickup_message(origin, home, last_bus):
+    """末班車已經開走，請家人來接。"""
+    return (
+        f"依班表，從{origin}往{home}的末班車（{last_bus['departure']:%H:%M}）已經開走了。"
+        f"我在{origin}，可以來接我嗎？"
+    )
+
+
+def make_arrival_text(trip, now):
+    """依班表的到站時刻。沒有班次，或時間已過（公車誤點）時不寫，免得家人誤會。"""
+    if trip is None or trip["arrival"] < now:
+        return ""
+    return f"依班表約 {trip['arrival']:%H:%M} 到站。"
+
+
+def make_boarded_message(home, trip, now):
+    """已經上車。trip 是 None 時不寫路線與時刻。"""
+    bus = f" {trip['sub_route_name']} 往{trip['destination']}的公車" if trip else "公車"
+    return f"我搭上{bus}了，會在{home}下車。{make_arrival_text(trip, now)}"
+
+
+def make_arriving_message(home, trip, now):
+    """快要到站。"""
+    return f"我搭的公車快到{home}了。{make_arrival_text(trip, now)}"
+
+
+@solara.component
+def FamilyMessage(origin, home, result, now, expired):
+    """傳 LINE 給家人。訊息與班次都由使用者自己選，不預選，避免傳錯。"""
+    kind, set_kind = solara.use_state(None)
+    ride, set_ride = solara.use_state(None)
+
+    uncertain = is_uncertain(result)
+    # 班表過期時，時刻不可靠，只留下不寫時刻的選項
+    rides = {} if expired else list_rides(origin, home, now)
+    if result["status"] in (timetable.STATUS_NO_SERVICE, timetable.STATUS_NO_DATA) and not uncertain and not rides:
+        return
+
+    kinds = [MESSAGE_BOARDED, MESSAGE_ARRIVING]
+    # 確定今晚沒有車時，才能說末班車已經開走
+    if result["status"] == timetable.STATUS_ENDED and not uncertain and not expired:
+        kinds.insert(0, MESSAGE_PICKUP)
+    chosen = kind if kind in kinds else None
+    ride_labels = [*rides, OTHER_RIDE]
+    chosen_ride = ride if ride in ride_labels else None
+    trip = rides.get(chosen_ride)
+
+    with solara.Column(gap="12px", classes=["bus-card"]):
+        solara.Text("傳 LINE 給家人", style={"font-weight": "bold"})
+        with solara.Div(style={"display": "flex", "flex-wrap": "wrap", "gap": "8px"}):
+            for name in kinds:
+                solara.Button(
+                    name, on_click=lambda name=name: set_kind(name), outlined=name != chosen,
+                    classes=["main-button"] if name == chosen else [],
+                )
+        if trip and now <= trip["arrival"] <= now + ARRIVING_SOON and chosen != MESSAGE_ARRIVING:
+            solara.Info(f"依班表快到{home}了，可以傳「{MESSAGE_ARRIVING}」給家人。")
+
+        text = ""
+        if chosen == MESSAGE_PICKUP:
+            text = make_pickup_message(origin, home, result["last_bus"])
+        elif chosen:
+            solara.Select("您搭的是哪一班？", values=ride_labels, value=chosen_ride, on_value=set_ride)
+            if chosen_ride and chosen == MESSAGE_BOARDED:
+                text = make_boarded_message(home, trip, now)
+            elif chosen_ride:
+                text = make_arriving_message(home, trip, now)
+        if text:
+            LineShare(liff_id=LIFF_ID, text=text)
+        solara.Text("訊息不會自動傳送，由您選擇聊天室後送出。本站不會儲存家人的資料。", classes=["note"])
 
 
 def get_outline(geometry):
@@ -1579,14 +1688,13 @@ def Page():
                     with solara.Column(classes=["card", "area-results"]):
                         if origin:
                             LiveArrivals(origin, home, now, use_snapshot, set_use_snapshot)
-                            BusResult(
-                                timetable.find_buses(origin, home, now),
-                                now,
-                                expired,
-                                on_refresh=refresh,
-                            )
+                            result = timetable.find_buses(origin, home, now)
+                            BusResult(result, now, expired, on_refresh=refresh)
+                            # 換了站牌就重新選擇訊息與班次
+                            FamilyMessage(origin, home, result, now, expired).key(f"{origin}|{home}")
                         else:
                             solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
                     with solara.Column(classes=["card", "area-details"]):
                         solara.Markdown("### 使用限制\n" + LIMITS)
-            LiffStatus(liff_id=LIFF_ID)
+            # 一開啟頁面就先準備 LIFF，要傳送時才不必等
+            LineShare(liff_id=LIFF_ID, text="")

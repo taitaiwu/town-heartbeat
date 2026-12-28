@@ -2,6 +2,19 @@
 
 最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
 
+## 2026-12-28（十三）：「傳 LINE 給家人」程式完成，待部署與手機確認（F-06）
+
+- **分支**：`main`，尚未提交。新增 `components/line_share.vue`，刪除 `components/liff_status.vue`，修改 `app.py`、`tests/test_app.py`、`AGENTS.md`、`README.md`、`01_plan.md`、`02_improve_list.md` 與本檔。
+- **已完成**：三種訊息、班次選單、到站前提醒，以及 LIFF 分享、LINE 連結與複製三種傳送方式。頁面最下方的 LIFF 測試框已移除。
+- **驗證**：自動測試 192 項通過（新增 8 項）。本機以 Chrome 在 375 與 1280 px 寬確認畫面，LIFF 初始化成功。傳送以假物件代替，沒有真的送出訊息；沒有呼叫 TDX，也沒有用 Docker 測試。
+- **決定**：見 F-06「已決定」。
+- **注意**：
+  - LIFF 整頁只初始化一次，結果放在 `window.townLiffReady` 與 `window.townLiff`。`Page` 最下方 `text=""` 的 `LineShare` 用來提早初始化，不要刪掉。
+  - 本機的 ipyvue 是 3.1.1、ipyvuetify 是 3.1.0，與 `requirements.txt` 固定的 3.2.2、3.1.1 不同，部署後要再看一次畫面。
+- **下一步**：
+  1. 使用者看過 `git diff` 後提交、部署，再完成 F-06「未完成」第 1–2 點。
+  2. 其餘照「2026-12-28（十二）」的「下一步」：12/29 截圖、17:30 左右重錄快照（先徵求同意），12/30 繳交。
+
 ## 2026-12-28（十二）：4 個 `.vue` 檔搬到 `components/`，已上線並確認，接下來重錄快照（D-10、F-16）
 
 - **分支**：`main`，搬移 4 個 `.vue` 檔，修改 `app.py`、`README.md`、`AGENTS.md`、`01_plan.md`、`02_improve_list.md` 與本檔，已推送（`218c70b` 搬檔案、`efff135` 改路徑）。推送後只更新 `02_improve_list.md` 與本檔的狀態，尚未提交。

@@ -133,6 +133,106 @@ class BusResultTest(unittest.TestCase):
         self.assertNotIn("今晚已無車", ended)
 
 
+class FamilyMessageTest(unittest.TestCase):
+    """檢查傳給家人的三種訊息。不會真的傳送。"""
+
+    def show(self, origin, home, now, expired=False):
+        result = timetable.find_buses(origin, home, now)
+        box, rc = solara.render(app.FamilyMessage(origin, home, result, now, expired), handle_error=False)
+        self.addCleanup(rc.close)
+        return box
+
+    def get_message(self, box):
+        """要傳送的訊息；還沒選好時是 None。"""
+        texts = [item.text for item in list_widgets(box) if hasattr(item, "liff_id")]
+        return texts[0] if texts else None
+
+    def get_select(self, box):
+        return next(item for item in list_widgets(box) if getattr(item, "label", None) == "您搭的是哪一班？")
+
+    def choose_ride(self, box, label):
+        self.get_select(box).v_model = label
+
+    def test_pickup(self):
+        box = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 22, 0))
+        self.assertIsNone(self.get_message(box))
+        click_button(box, app.MESSAGE_PICKUP)
+        self.assertEqual(
+            self.get_message(box),
+            "依班表，從二林轉運站往西港的末班車（18:26）已經開走了。我在二林轉運站，可以來接我嗎？",
+        )
+
+    def test_no_pickup_unless_last_bus_is_certain(self):
+        """還有車、班表過期、班次缺少時刻時，都不能說末班車已經開走。"""
+        boxes = [
+            self.show("二林轉運站", "西港", taiwan_time(MONDAY, 12, 0)),
+            self.show("二林轉運站", "西港", taiwan_time(date(2027, 1, 25), 22, 0), expired=True),
+            self.show("車路口", "長順街口", taiwan_time(MONDAY, 23, 59)),
+        ]
+        for box in boxes:
+            self.assertNotIn(app.MESSAGE_PICKUP, get_text(box))
+            self.assertIn(app.MESSAGE_BOARDED, get_text(box))
+
+    def test_boarded_and_arriving(self):
+        now = taiwan_time(MONDAY, 18, 30)
+        label, trip = next(
+            item for item in app.list_rides("二林轉運站", "西港", now).items() if item[0].startswith("18:26")
+        )
+        clock = f"{trip['arrival']:%H:%M}"
+        box = self.show("二林轉運站", "西港", now)
+        click_button(box, app.MESSAGE_BOARDED)
+        self.assertIsNone(self.get_message(box))  # 還沒選班次，不能傳
+        self.choose_ride(box, label)
+        self.assertEqual(
+            self.get_message(box),
+            f"我搭上 {trip['sub_route_name']} 往{trip['destination']}的公車了，會在西港下車。依班表約 {clock} 到站。",
+        )
+        click_button(box, app.MESSAGE_ARRIVING)
+        self.assertEqual(self.get_message(box), f"我搭的公車快到西港了。依班表約 {clock} 到站。")
+
+    def test_reminder_before_arrival(self):
+        rides = app.list_rides("二林轉運站", "西港", taiwan_time(MONDAY, 18, 30))
+        label, trip = next(item for item in rides.items() if item[0].startswith("18:26"))
+        for minutes, expected in ((11, False), (10, True), (0, True), (-1, False)):
+            box = self.show("二林轉運站", "西港", trip["arrival"] - timedelta(minutes=minutes))
+            click_button(box, app.MESSAGE_BOARDED)
+            self.choose_ride(box, label)
+            self.assertEqual("依班表快到西港了" in get_text(box), expected, minutes)
+
+    def test_late_bus_has_no_time(self):
+        """到站時間已過，公車可能誤點，不能再寫班表時刻。"""
+        now = taiwan_time(MONDAY, 18, 30)
+        trip = {"sub_route_name": "6709", "destination": "二林", "arrival": now - timedelta(minutes=5)}
+        self.assertEqual(app.make_boarded_message("西港", trip, now), "我搭上 6709 往二林的公車了，會在西港下車。")
+        self.assertEqual(app.make_arriving_message("西港", trip, now), "我搭的公車快到西港了。")
+
+    def test_expired_and_missing_have_no_time(self):
+        expired = self.show("二林轉運站", "西港", taiwan_time(date(2027, 1, 25), 18, 30), expired=True)
+        missing = self.show("鹿港乘車處", "頂見口", taiwan_time(MONDAY, 17, 30))
+        for box, home in ((expired, "西港"), (missing, "頂見口")):
+            click_button(box, app.MESSAGE_BOARDED)
+            self.assertEqual(self.get_select(box).items, [app.OTHER_RIDE])
+            self.choose_ride(box, app.OTHER_RIDE)
+            self.assertEqual(self.get_message(box), f"我搭上公車了，會在{home}下車。")
+
+    def test_ride_after_midnight(self):
+        """前一天發車、過了午夜才到的車仍在選單中，而且選單文字不變。"""
+        def make_trip(day):
+            start = taiwan_time(day, 23, 50)
+            return {"sub_route_name": "9999", "destination": "測試", "departure": start,
+                    "arrival": start + timedelta(minutes=40)}
+
+        with patch.object(timetable, "get_departures", side_effect=lambda origin, home, day: [make_trip(day)]):
+            before = app.list_rides("甲", "乙", taiwan_time(MONDAY, 23, 55))
+            after = app.list_rides("甲", "乙", taiwan_time(MONDAY + timedelta(days=1), 0, 10))
+        self.assertEqual(list(before), ["23:50 9999 往測試"])
+        self.assertEqual(before, after)
+
+    def test_no_service_shows_nothing(self):
+        box = self.show("三塊厝（溪湖鎮，6715、6716、6743）", "大城", taiwan_time(MONDAY, 12, 0))
+        self.assertNotIn("傳 LINE 給家人", get_text(box))
+
+
 class LivePanelTest(unittest.TestCase):
     """檢查即時到站的顯示。資料都是假的，不會連網。"""
 

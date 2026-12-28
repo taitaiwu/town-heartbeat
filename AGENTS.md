@@ -12,7 +12,7 @@
 - `components/countdown.vue`：在瀏覽器倒數的元件
 - `components/bus_map.vue`：有街道底圖的公車地圖（Leaflet），讓公車依 GPS 位置連續移動；無法載入時 `app.py` 改用 Plotly 地圖
 - `components/screen_width.vue`：把瀏覽器寬度告訴 `app.py`，用來決定地圖高度，並在寬度改變時重畫圖表
-- `components/liff_status.vue`：LIFF SDK 測試框，發布 LINE MINI App 前要移除或改寫
+- `components/line_share.vue`：初始化 LIFF，預覽訊息並由使用者選擇聊天室傳給家人；LIFF 分享不可用時改用 LINE 分享連結
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
 - `timetable.py`：讀取班表與空間分析結果、計算下一班車與末班車
 - `live.py`：查詢 TDX 即時到站（N1）與車輛位置（A1），管理共用快取與快照模式；頁面只透過 `get_live_data()` 與 `get_vehicle_data()` 取得資料
