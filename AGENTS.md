@@ -10,6 +10,7 @@
 - `docs/`：專案說明文件
 - `app.py`：Solara 頁面（「今晚回家」「鄉鎮心跳」「鄉鎮病歷」與「服務範圍地圖」）
 - `countdown.vue`：在瀏覽器倒數的元件
+- `screen_width.vue`：把瀏覽器寬度告訴 `app.py`，用來決定地圖高度，並在寬度改變時重畫圖表
 - `liff_status.vue`：LIFF SDK 測試框，發布 LINE MINI App 前要移除或改寫
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
 - `timetable.py`：讀取班表與空間分析結果、計算下一班車與末班車
