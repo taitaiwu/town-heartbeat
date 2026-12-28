@@ -9,6 +9,8 @@
     is_expired(data_date, today)     班表是否過期
     list_home_stops(town)            某個鄉鎮市可以下車的站牌
     list_origin_stops(home)          有車直達家鄉站的出發站
+    list_home_routes(town)           上面兩種站牌各有哪些路線，顯示在選單的站名後面
+    list_origin_routes(home)
     list_direct_routes(origin, home) 兩站之間的直達路線，用來對應即時資料
     find_buses(origin, home, now)    下一班車、末班車、狀態與缺少時刻的班次
     list_service_areas(day_type)     各鄉全天與入夜後的服務範圍
@@ -197,6 +199,69 @@ def list_missing_origins(home):
 def list_origin_stops(home):
     """列出有車直達家鄉站的出發站，包含缺少時刻的班次。"""
     return sorted(set(list_timed_origins(home)) | set(list_missing_origins(home)))
+
+
+def group_routes(rows):
+    """把「站名、路線」的資料列整理成 dict：站名對應到路線清單，順序不變。"""
+    routes = {}
+    for row in rows:
+        routes.setdefault(row["stop_name"], []).append(row["route_name"])
+    return routes
+
+
+def list_home_routes(town):
+    """列出某個鄉鎮市每個站牌可以下車的路線，包含缺少時刻的班次。
+
+    路線用主要編號，例如 6738A 算在 6738。編號短的排前面，6路才會在 10路之前。
+    """
+    rows = run_query(
+        """
+        SELECT stop_name, route_name
+        FROM (
+            SELECT stop_name, route_name
+            FROM stop_times
+            WHERE town = ? AND boarding <> '只可上車'
+            UNION
+            SELECT stop_name, route_name
+            FROM missing_stops
+            WHERE town = ? AND boarding <> '只可上車'
+        )
+        ORDER BY stop_name, length(route_name), route_name
+        """,
+        [town, town],
+    )
+    return group_routes(rows)
+
+
+def list_origin_routes(home):
+    """列出每個出發站直達家鄉站的路線，包含缺少時刻的班次。不能直達的路線不列。"""
+    rows = run_query(
+        """
+        SELECT stop_name, route_name
+        FROM (
+            SELECT origin.stop_name, origin.route_name
+            FROM stop_times AS origin
+            JOIN stop_times AS home
+              ON origin.trip_id = home.trip_id
+             AND origin.stop_sequence < home.stop_sequence
+            WHERE home.stop_name = ?
+              AND origin.boarding <> '只可下車'
+              AND home.boarding <> '只可上車'
+            UNION
+            SELECT origin.stop_name, origin.route_name
+            FROM missing_stops AS origin
+            JOIN missing_stops AS home
+              ON origin.trip_id = home.trip_id
+             AND origin.stop_sequence < home.stop_sequence
+            WHERE home.stop_name = ?
+              AND origin.boarding <> '只可下車'
+              AND home.boarding <> '只可上車'
+        )
+        ORDER BY stop_name, length(route_name), route_name
+        """,
+        [home, home],
+    )
+    return group_routes(rows)
 
 
 def list_direct_routes(origin, home):

@@ -322,6 +322,33 @@ class RealDataTest(unittest.TestCase):
                 with self.subTest(town=town, day=day):
                     self.assertEqual(len(timetable.list_town_trips(town, day)), expected[town])
 
+    def test_every_stop_has_routes(self):
+        """選單列得出來的站都要有路線，而且和站牌清單完全相同。"""
+        rows = timetable.run_query("SELECT DISTINCT town FROM stop_times WHERE town IS NOT NULL", [])
+        for town in [row["town"] for row in rows]:
+            with self.subTest(town=town):
+                self.assertEqual(set(timetable.list_home_routes(town)), set(timetable.list_home_stops(town)))
+        for home in timetable.list_home_stops("芳苑鄉") + ["鹿港站", "潭墘村"]:
+            with self.subTest(home=home):
+                routes = timetable.list_origin_routes(home)
+                routes.pop(home, None)  # 環狀路線會經過同一站兩次，但不能當出發站
+                self.assertEqual(set(routes), set(timetable.list_origin_stops(home)))
+
+    def test_origin_routes_are_direct(self):
+        """出發站只列直達的路線：主要編號要和直達路線的查詢結果一致。"""
+        origin_routes = timetable.list_origin_routes("芳苑")
+        for origin in timetable.list_origin_stops("芳苑"):
+            with self.subTest(origin=origin):
+                direct = timetable.list_direct_routes(origin, "芳苑")
+                self.assertTrue(direct)
+                expected = {row["sub_route_name"].rstrip("ABCDEFG") for row in direct}
+                self.assertEqual(set(origin_routes[origin]), expected)
+
+    def test_routes_are_sorted_by_number(self):
+        """6路要排在 10路前面。"""
+        for routes in timetable.list_home_routes("彰化市").values():
+            self.assertEqual(routes, sorted(set(routes), key=lambda name: (len(name), name)))
+
     def test_every_town_and_stop_has_origin(self):
         rows = timetable.run_query(
             "SELECT DISTINCT town FROM stop_times WHERE town IS NOT NULL", []

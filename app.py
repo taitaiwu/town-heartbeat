@@ -126,6 +126,9 @@ PHONES = {
 
 # 市區公車不在公路局的網站上，要到縣府網站自己選路線
 CITY_SOURCE = "TDX 市區公車每週班表"
+# 站牌選單的站名後面最多列幾條路線，超過就用刪節號
+MAX_STOP_ROUTES = 2
+
 CITY_LIVE_URL = "https://chbus.chcg.gov.tw/driving-map"
 LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&lan=C"
 
@@ -417,12 +420,24 @@ def MissingNotice(trips, has_result):
         solara.Text("時刻是該班車起站的發車時刻，不一定是您出發站的時刻。")
 
 
+def format_stop(stop, routes):
+    """在站名後面加上路線，例如「芳苑｜6710、6738…」。路線太多時只列前幾條。"""
+    if not routes:
+        return stop
+    more = "…" if len(routes) > MAX_STOP_ROUTES else ""
+    return f"{stop}｜{'、'.join(routes[:MAX_STOP_ROUTES])}{more}"
+
+
 @solara.component
-def StopSelect(label, stops, value, on_value):
-    """可以打字搜尋的站牌選單。最多有一百多站，只用捲的不好找。"""
+def StopSelect(label, stops, routes, value, on_value):
+    """可以打字搜尋的站牌選單。最多有一百多站，只用捲的不好找。
+
+    routes 是站名對應到路線清單的 dict。選單顯示站名與路線，選到的值仍然只有站名。
+    """
+    items = [{"title": format_stop(stop, routes.get(stop, [])), "value": stop} for stop in stops]
     solara.v.Autocomplete(
         label=label,
-        items=stops,
+        items=items,
         v_model=value,
         on_v_model=on_value,
         variant="outlined",
@@ -1552,9 +1567,15 @@ def Page():
                         solara.Text("今晚要回哪裡？", classes=["card-title"])
                         solara.Select("1. 家鄉在哪個鄉鎮市？", values=TOWNS, value=town, on_value=choose_town)
                         if town:
-                            StopSelect("2. 在哪一站下車？", timetable.list_home_stops(town), home, choose_home)
+                            StopSelect(
+                                "2. 在哪一站下車？", timetable.list_home_stops(town),
+                                timetable.list_home_routes(town), home, choose_home,
+                            )
                         if home:
-                            StopSelect("3. 從哪一站出發？", timetable.list_origin_stops(home), origin, set_origin)
+                            StopSelect(
+                                "3. 從哪一站出發？", timetable.list_origin_stops(home),
+                                timetable.list_origin_routes(home), origin, set_origin,
+                            )
                     with solara.Column(classes=["card", "area-results"]):
                         if origin:
                             LiveArrivals(origin, home, now, use_snapshot, set_use_snapshot)

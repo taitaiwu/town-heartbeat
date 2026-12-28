@@ -721,6 +721,23 @@ class PageTest(unittest.TestCase):
         self.choose(box, "1. 家鄉在哪個鄉鎮市？", "竹塘鄉")
         self.assertNotIn("18:26（推估）", get_text(box))
 
+    def test_stop_menus_show_routes(self):
+        """站牌選單列出路線，但選到的值仍是站名。"""
+        box = self.show_page(taiwan_time(MONDAY, 12, 0))
+        self.choose(box, "1. 家鄉在哪個鄉鎮市？", "芳苑鄉")
+        self.choose(box, "2. 在哪一站下車？", "芳苑")
+        for label, stop in [("2. 在哪一站下車？", "芳苑"), ("3. 從哪一站出發？", "二林轉運站")]:
+            with self.subTest(label=label):
+                menu = next(item for item in list_widgets(box) if getattr(item, "label", None) == label)
+                titles = {item["value"]: item["title"] for item in menu.items}
+                self.assertRegex(titles[stop], f"^{stop}｜\\d")
+
+    def test_format_stop(self):
+        self.assertEqual(app.format_stop("甲", []), "甲")
+        self.assertEqual(app.format_stop("甲", ["6710"]), "甲｜6710")
+        self.assertEqual(app.format_stop("甲", ["6710", "6738"]), "甲｜6710、6738")
+        self.assertEqual(app.format_stop("甲", ["6710", "6713", "6738"]), "甲｜6710、6713…")
+
     def test_profile_leads_to_last_bus(self):
         """從鄉鎮病歷按下按鈕，會切到今晚回家並選好鄉鎮市。"""
         box = self.show_page(taiwan_time(MONDAY, 12, 0))
