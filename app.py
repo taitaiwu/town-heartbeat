@@ -41,6 +41,29 @@ VIEW_CSS = """
 .view-buttons .v-btn { flex: 1 1 auto; min-width: 0 !important; padding: 0 6px !important; letter-spacing: 0; }
 """
 
+# 依螢幕寬度調整版面：手機單欄，平板略為加寬，電腦上的「鄉鎮心跳」與「服務範圍地圖」改成雙欄。
+# minmax(0, …) 讓欄位可以縮小，圖表才不會把頁面撐寬
+LAYOUT_CSS = """
+.page { max-width: 560px; margin: 0 auto !important; padding: 16px; }
+.two-columns { display: flex; flex-direction: column; gap: 12px; }
+@media (min-width: 600px) {
+    .page { max-width: 720px; }
+}
+@media (min-width: 960px) {
+    .page-wide { max-width: 1100px; }
+    .two-columns { display: grid; column-gap: 32px; align-items: start; }
+    .heart-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .map-layout {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+        grid-template-rows: auto 1fr;
+        grid-template-areas: "figure controls" "figure details";
+    }
+    .map-controls { grid-area: controls; }
+    .map-figure { grid-area: figure; }
+    .map-details { grid-area: details; }
+}
+"""
+
 TOWNS = [
     "彰化市", "員林市", "和美鎮", "鹿港鎮", "溪湖鎮", "二林鎮", "田中鎮", "北斗鎮",
     "花壇鄉", "芬園鄉", "大村鄉", "永靖鄉", "伸港鄉", "線西鄉", "福興鄉", "秀水鄉",
@@ -742,25 +765,30 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh):
 
     solara.Text("入夜後，還有多少土地在公車站附近？", style={"font-size": "20px", "font-weight": "bold"})
     solara.Text("橘色是有車停靠的站牌周圍 500 公尺。入夜後指 19:00 以後。")
-    solara.Select("顯示範圍", values=[WHOLE_COUNTY] + TOWNS, value=focus, on_value=set_focus)
-    solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
-    solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
-    # 寬度設 0 再撐到 100%，地圖才不會把整個頁面撐寬，超出手機畫面
-    with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
-        solara.FigurePlotly(figure, dependencies=[day_type, period, focus, shown])
+    # 手機上由上往下是選項、地圖、比例表；電腦上地圖在左，其他在右
+    with solara.Div(classes=["two-columns", "map-layout"]):
+        with solara.Column(classes=["map-controls"]):
+            solara.Select("顯示範圍", values=[WHOLE_COUNTY] + TOWNS, value=focus, on_value=set_focus)
+            solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
+            solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
+        with solara.Column(classes=["map-figure"]):
+            # 寬度設 0 再撐到 100%，地圖才不會把整個頁面撐寬，超出手機畫面
+            with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
+                solara.FigurePlotly(figure, dependencies=[day_type, period, focus, shown])
 
-    solara.Switch(label="顯示行駛中的公車（部分路線）", value=show_buses, on_value=set_show_buses)
-    if show_buses:
-        # 沒有要倒數，只借用它每分鐘更新一次；關閉開關或頁面就停止
-        Countdown(
-            next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
-            event_refresh=lambda *_: on_refresh(),
-        )
-        BusPanel(data, task.error, len(shown), len(vehicles))
-        if live.is_live_enabled():
-            solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
+        with solara.Column(classes=["map-details"]):
+            solara.Switch(label="顯示行駛中的公車（部分路線）", value=show_buses, on_value=set_show_buses)
+            if show_buses:
+                # 沒有要倒數，只借用它每分鐘更新一次；關閉開關或頁面就停止
+                Countdown(
+                    next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
+                    event_refresh=lambda *_: on_refresh(),
+                )
+                BusPanel(data, task.error, len(shown), len(vehicles))
+                if live.is_live_enabled():
+                    solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
 
-    solara.Markdown(f"**{day_type}服務範圍占各鄉鎮市面積的比例**（入夜後比例低的排前面）\n\n" + make_area_table(rows))
+            solara.Markdown(f"**{day_type}服務範圍占各鄉鎮市面積的比例**（入夜後比例低的排前面）\n\n" + make_area_table(rows))
     solara.Text(
         f"服務範圍依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
         "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、內政部鄉鎮市區界線（1140318）、"
@@ -1002,14 +1030,18 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
         event_refresh=lambda *_: on_refresh(),
     )
     solara.Style(HEART_CSS)
-    solara.SelectMultiple(
-        f"選擇要比較的鄉鎮市（最多 {MAX_HEART_TOWNS} 個）", values=towns, all_values=TOWNS, on_value=choose_towns,
-    )
-    if towns:
-        HeartComparison(trips_by_town, counts, now, expired)
-    else:
-        solara.Info("請至少選擇一個鄉鎮市。")
-    TownRanking(counts, metric, set_metric, towns, today)
+    # 手機上由上往下排；電腦上左邊比較選定的鄉鎮市，右邊是全縣排名
+    with solara.Div(classes=["two-columns", "heart-layout"]):
+        with solara.Column():
+            solara.SelectMultiple(
+                f"選擇要比較的鄉鎮市（最多 {MAX_HEART_TOWNS} 個）", values=towns, all_values=TOWNS, on_value=choose_towns,
+            )
+            if towns:
+                HeartComparison(trips_by_town, counts, now, expired)
+            else:
+                solara.Info("請至少選擇一個鄉鎮市。")
+        with solara.Column():
+            TownRanking(counts, metric, set_metric, towns, today)
 
     solara.Text(
         f"依班表計算，不是即時資料｜班表日期：{data_date}｜"
@@ -1239,7 +1271,9 @@ def Page():
     expired = timetable.is_expired(data_date, now.date())
 
     solara.Title("你的家鄉，今晚幾點斷線？")
-    with solara.Column(gap="12px", style={"padding": "16px", "max-width": "560px", "margin": "0 auto"}):
+    page_classes = ["page", "page-wide"] if view in (VIEW_HEART, VIEW_MAP) else ["page"]
+    solara.Style(LAYOUT_CSS)
+    with solara.Column(gap="12px", classes=page_classes):
         solara.Text(
             "你的家鄉，今晚幾點斷線？",
             style={"font-size": "26px", "font-weight": "bold", "line-height": "1.4"},
