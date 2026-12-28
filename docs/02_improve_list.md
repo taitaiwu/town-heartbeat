@@ -11,7 +11,7 @@
 - 使用 Solara 開發，部署於 Render。（2026-12-24，使用者）
 - LINE MINI App 以個人名義申請。（2026-12-24，使用者）
 - 「今晚回家」「鄉鎮心跳」與「服務範圍地圖」涵蓋彰化縣 26 個鄉鎮市，即時資料（到站與公車位置）涵蓋班表中的 54 條公路客運，不含市區公車。（2026-12-28，使用者；原本只有三鄉的 12 條）
-- 先完成課程規格（F-04、F-09、F-10、D-06、D-07），再做鄉鎮群像；12/29 起不再新增功能，LINE 發布移到 1 月。（2026-12-25，agent 提出，使用者可調整）例外：F-16 與 F-06 的傳訊息功能在繳交前完成，LINE 發布仍在 1 月。（2026-12-28，使用者）
+- 先完成課程規格（F-04、F-09、F-10、D-06、D-07），再做鄉鎮群像；12/29 起不再新增功能，LINE 發布移到 1 月。（2026-12-25，agent 提出，使用者可調整）例外：F-16 與 F-06 的傳訊息功能在繳交前完成，LINE 正式版也提前到發表前開放。（2026-12-28，使用者）
 
 ## 狀態總覽
 
@@ -92,7 +92,9 @@
   - `components/line_share.vue` 取代測試框 `liff_status.vue`。`shareTargetPicker` 可用時直接選聊天室，否則改用 `https://line.me/R/share?text=` 連結，另有複製按鈕。
   - 在 LINE 內直接選聊天室時，傳送卡片（Flex Message）；改用分享連結或複製時只能傳純文字。預覽會跟著切換。
   - 自動測試 194 項通過；本機以 Chrome 在 375 px 寬確認卡片預覽、傳送成功、取消，以及失敗時改回純文字，在 1280 px 寬確認純文字與分享連結。傳送以假物件代替；卡片欄位已和 Messaging API 文件核對。
+  - 開發版與正式版的 LIFF ID 都寫在 `app.py` 的 `LIFF_IDS`，網址有 `?channel=published` 時用正式版。本機以 Chrome 確認兩個網址各自用對 ID 並初始化成功；自動測試 194 項通過。正式版還沒在 LINE 內測試。
 - **已決定**：
+  - 發表前就開放正式版，讓大家試用（user，2026-12-28）；12/30 中午前沒測通，發表時只用一般網址（agent，2026-12-28，使用者可調整）。
   - 繳交前就做三種訊息，不等到 1 月（user，2026-12-28）。
   - 由使用者按下傳送，不做自動推播：推播要儲存家人的 LINE ID，也要在背景追蹤公車（agent 提出，2026-12-28）。
   - 不預選訊息與班次，避免頁面更新後換成別班車而傳錯（agent，2026-12-28，使用者可調整）。
@@ -104,7 +106,9 @@
   - LINE 分享連結不支援電腦版 LINE，電腦上要用複製按鈕。
 - **未完成**：
   1. 確認三種卡片都能傳到另一個聊天室、按鈕打得開，並試一次取消；再用手機瀏覽器測試分享連結。
-  2. 開放正式版：正式版（Published）的 LIFF ID 與開發版不同，`app.py` 目前只寫了開發版的，要改成依開啟的網址選用；另要確認 Console 的 Endpoint URL 與必填項目。使用者考慮提前到發表前。
+  2. 開放正式版（程式已完成，待部署）：
+     - 使用者在 Console 把 Published 的 Endpoint URL 設成 `https://town-heartbeat.onrender.com/?channel=published`，啟用 share target picker，並填好必填項目。Developing 的設定不變。
+     - 請沒有測試者權限的 LINE 使用者開啟 <https://miniapp.line.me/2013395653-M3kYE5ys>，試傳一次卡片。
 - **驗收**：沒有開發者權限的 LINE 使用者能開啟；三種訊息都能傳到另一個聊天室；相同查詢在 LINE 與瀏覽器的結果一致。
 - **依據**：[LIFF API](https://developers.line.biz/en/reference/liff/#share-target-picker)、[LINE URL scheme](https://developers.line.biz/en/docs/line-login/using-line-url-scheme/)、[Flex Message](https://developers.line.biz/en/reference/messaging-api/#flex-message)。
 

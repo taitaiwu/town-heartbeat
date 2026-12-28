@@ -24,8 +24,13 @@ from solara.server import settings
 import live
 import timetable
 
-# LINE MINI App 開發版（Developing）的 LIFF ID。它會出現在網址裡，不是金鑰。
-LIFF_ID = "2013395650-dV7cghZf"
+# LINE MINI App 的 LIFF ID，開發版與正式版不同。它會出現在網址裡，不是金鑰。
+# 正式版的 Endpoint URL 要設成 https://town-heartbeat.onrender.com/?channel=published，
+# 網頁才知道要用 published；沒有這個參數時用 developing。
+LIFF_IDS = {
+    "developing": "2013395650-dV7cghZf",
+    "published": "2013395653-M3kYE5ys",
+}
 
 # 讓 Solara 載入 assets/custom.js，避免在 LINE 裡斷線（B-02）。
 # 預設會去專案的上一層找 assets，所以要自己指定。
@@ -321,7 +326,7 @@ SUB_ROUTES = list_sub_routes()
 
 
 @solara.component_vue("components/line_share.vue")
-def LineShare(liff_id, text, card=None, flex=None):
+def LineShare(liff_ids, text, card=None, flex=None):
     """預覽訊息並用 LINE 傳送，畫面寫在 components/line_share.vue。text 是空字串時不顯示。
 
     可以直接選聊天室時傳卡片：card 用來預覽，flex 是真正送出的內容。其他情況只能傳 text。
@@ -795,7 +800,7 @@ def FamilyMessage(origin, home, result, now, expired):
             if chosen_ride:
                 card = make_ride_card(chosen, home, trip, now)
         if text:
-            LineShare(liff_id=LIFF_ID, text=text, card=card, flex=make_flex(card, text))
+            LineShare(liff_ids=LIFF_IDS, text=text, card=card, flex=make_flex(card, text))
         solara.Text("訊息不會自動傳送，由您選擇聊天室後送出。本站不會儲存家人的資料。", classes=["note"])
 
 
@@ -1774,4 +1779,4 @@ def Page():
                     with solara.Column(classes=["card", "area-details"]):
                         solara.Markdown("### 使用限制\n" + LIMITS)
             # 一開啟頁面就先準備 LIFF，要傳送時才不必等
-            LineShare(liff_id=LIFF_ID, text="")
+            LineShare(liff_ids=LIFF_IDS, text="")

@@ -144,7 +144,7 @@ class FamilyMessageTest(unittest.TestCase):
 
     def get_message(self, box):
         """要傳送的訊息；還沒選好時是 None。"""
-        texts = [item.text for item in list_widgets(box) if hasattr(item, "liff_id")]
+        texts = [item.text for item in list_widgets(box) if hasattr(item, "liff_ids")]
         return texts[0] if texts else None
 
     def get_select(self, box):
@@ -229,7 +229,7 @@ class FamilyMessageTest(unittest.TestCase):
         self.assertEqual(before, after)
 
     def get_share(self, box):
-        return next(item for item in list_widgets(box) if hasattr(item, "liff_id"))
+        return next(item for item in list_widgets(box) if hasattr(item, "liff_ids"))
 
     def list_flex_texts(self, part):
         """列出 LINE 卡片裡的所有文字。"""
@@ -250,6 +250,9 @@ class FamilyMessageTest(unittest.TestCase):
         ])
         self.assertEqual(share.flex["type"], "flex")
         self.assertEqual(share.flex["altText"], share.text)
+        # 開發版與正式版的 LIFF ID 都要交給元件
+        self.assertEqual(set(share.liff_ids), {"developing", "published"})
+        self.assertNotEqual(share.liff_ids["developing"], share.liff_ids["published"])
         action = share.flex["contents"]["footer"]["contents"][0]["action"]
         self.assertEqual(action["uri"], app.APP_URL)
 

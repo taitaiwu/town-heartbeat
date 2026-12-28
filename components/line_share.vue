@@ -36,7 +36,7 @@
 
 <script>
 module.exports = {
-  // app.py 傳進來的值：liff_id、text（純文字訊息）、
+  // app.py 傳進來的值：liff_ids（開發版與正式版的 LIFF ID）、text（純文字訊息）、
   // card（卡片預覽的文字）、flex（要送出的 LINE 卡片）。
   // 不要用 props 宣告這些名稱，原因見 countdown.vue
   data() {
@@ -82,10 +82,16 @@ module.exports = {
       });
     },
 
+    // 依網址的 channel 參數選擇 LIFF ID。開發版與正式版要用各自的 ID 才能初始化
+    getLiffId() {
+      const channel = new URLSearchParams(window.location.search).get("channel");
+      return channel === "published" ? this.liff_ids.published : this.liff_ids.developing;
+    },
+
     // 初始化 LIFF，並把 liff 物件留在 window，讓頁面上的其他 line_share 共用
     async startLiff() {
       const liff = await this.loadSdk();
-      await liff.init({ liffId: this.liff_id });
+      await liff.init({ liffId: this.getLiffId() });
       window.townLiff = liff;
     },
 

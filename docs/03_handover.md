@@ -2,6 +2,14 @@
 
 最新狀態放在最前面；之後各段依時間由新到舊。各項目的完整進度以 `02_improve_list.md` 為準。
 
+## 2026-12-28（十六）：網站可分辨開發版與正式版，待部署與設定 Console（F-06）
+
+- **分支**：`main`，修改 `app.py`、`components/line_share.vue`、`tests/test_app.py`、`02_improve_list.md` 與本檔，尚未提交。
+- **已完成**：網址有 `?channel=published` 時用正式版的 LIFF ID，其他情況用開發版。
+- **驗證**：自動測試 194 項通過；本機以 Chrome 確認兩個網址的 LIFF 都初始化成功。正式版還沒在 LINE 內測試，沒有呼叫 TDX。
+- **注意**：正式版的 Endpoint URL 一定要有 `?channel=published`，少了就會用錯 LIFF ID，可能無法傳卡片。
+- **下一步**：先部署，再依 F-06「未完成」第 2 點設定與測試；之後照「2026-12-28（十二）」的「下一步」重錄快照與做投影片。
+
 ## 2026-12-28（十五）：卡片已在 LINE 顯示，接下來評估開放正式版（F-06）
 
 - **分支**：`main`，卡片的程式已推送（`a77b37f`）。這次只更新 `README.md`、`01_plan.md`、`02_improve_list.md` 與本檔的狀態，尚未提交。
