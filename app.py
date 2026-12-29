@@ -64,6 +64,8 @@ THEME_CSS = """
     background: #fdf6e7; border-left: 5px solid #f2b544; border-radius: 8px; padding: 12px 16px;
 }
 .page .live-card { border-left: 5px solid #1976d2; }
+/* 開關下方預留給錯誤訊息的空白用不到，拿掉才會靠近選項 */
+.page .snapshot-choice .v-input__details { display: none; }
 
 /* 四個頁面按鈕：要放進手機寬度，所以縮小左右留白 */
 .page .view-buttons { max-width: 100%; background: transparent; }
@@ -646,15 +648,16 @@ def LiveSection(routes, now, use_snapshot, on_use_snapshot):
 @solara.component
 def SnapshotChoice(use_snapshot, on_use_snapshot):
     """改看快照的開關。打開後可選有班次或沒有班次，一開始是有班次。"""
-    solara.Switch(
-        label="改看快照（展示用）", value=bool(use_snapshot),
-        on_value=lambda value: on_use_snapshot(live.SNAPSHOT_RUNNING if value else False),
-    )
-    if use_snapshot:
-        solara.ToggleButtonsSingle(
-            value=use_snapshot, values=[live.SNAPSHOT_RUNNING, live.SNAPSHOT_ENDED], on_value=on_use_snapshot,
+    with solara.Column(gap="4px", classes=["snapshot-choice"]):
+        solara.Switch(
+            label="改看快照（展示用）", value=bool(use_snapshot),
+            on_value=lambda value: on_use_snapshot(live.SNAPSHOT_RUNNING if value else False),
         )
-        solara.Text("「沒有班次」是晚上錄的，多數路線已經收班，但少數站牌可能還有車。", classes=["note"])
+        if use_snapshot:
+            solara.ToggleButtonsSingle(
+                value=use_snapshot, values=[live.SNAPSHOT_RUNNING, live.SNAPSHOT_ENDED], on_value=on_use_snapshot,
+            )
+            solara.Text("「沒有班次」是晚上錄的，多數路線已經收班，但少數站牌可能還有車。", classes=["note"])
 
 
 @solara.component
@@ -681,6 +684,18 @@ def format_duration(duration):
 
 
 @solara.component
+def BigTime(title, time_text, notes):
+    """深色底的大字時間，外觀和 components/countdown.vue 的倒數相同，但不會自己跳動。"""
+    box_style = {"padding": "16px", "border-radius": "8px", "background": "#10151c", "color": "#f5f0e6"}
+    time_style = {"font-size": "40px", "font-weight": "bold", "line-height": "1.4", "color": "#f2b544"}
+    with solara.Column(gap="0px", style=box_style):
+        solara.Text(title)
+        solara.Text(time_text, style=time_style)
+        for note in notes:
+            solara.Text(note)
+
+
+@solara.component
 def SnapshotCountdown(result, now):
     """快照的時間不會前進，所以只寫錄製當時還有多久，不逐秒倒數。"""
     next_bus, last_bus = result["next_bus"], result["last_bus"]
@@ -689,12 +704,9 @@ def SnapshotCountdown(result, now):
         prefix = "" if bus["departure_type"] == "表訂" else "約 "
         return prefix + format_duration(bus["departure"] - now)
 
-    with solara.Column(gap="4px", classes=["bus-card"]):
-        solara.Text(f"錄製當時，距離斷線還有 {describe(last_bus)}", style={"font-size": "20px", "font-weight": "bold"})
-        if next_bus["trip_id"] == last_bus["trip_id"]:
-            solara.Text("下一班就是末班車")
-        else:
-            solara.Text(f"下一班車：{describe(next_bus)}")
+    is_last = next_bus["trip_id"] == last_bus["trip_id"]
+    note = "下一班就是末班車" if is_last else f"下一班車：{describe(next_bus)}"
+    BigTime("錄製當時，距離斷線還有", describe(last_bus), [note])
 
 
 @solara.component
@@ -706,14 +718,13 @@ def OutageNotice(outage, now):
     is_estimated = "推估" in (last_bus["departure_type"], first_bus["departure_type"])
     length = ("約 " if is_estimated else " ") + format_duration(first_bus["departure"] - last_bus["departure"])
     wait = ("約 " if first_bus["departure_type"] == "推估" else "") + format_duration(first_bus["departure"] - now)
-    with solara.Column(gap="4px", classes=["bus-card"]):
-        solara.Text(f"距離首班車還有 {wait}", style={"font-size": "20px", "font-weight": "bold"})
-        solara.Text(
-            f"斷線時段：{format_time(last_bus['departure'], today)}（{last_bus['departure_type']}）"
-            f"～{format_time(first_bus['departure'], today)}（{first_bus['departure_type']}），共{length}"
-        )
-        if not outage["is_certain"]:
-            solara.Text("只依查得到時刻的班次計算，實際的斷線時段可能較短。", classes=["note"])
+    notes = [
+        f"斷線時段：{format_time(last_bus['departure'], today)}（{last_bus['departure_type']}）"
+        f"～{format_time(first_bus['departure'], today)}（{first_bus['departure_type']}），共{length}"
+    ]
+    if not outage["is_certain"]:
+        notes.append("只依查得到時刻的班次計算，實際的斷線時段可能較短。")
+    BigTime("距離首班車還有", wait, notes)
 
 
 @solara.component

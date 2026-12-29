@@ -84,7 +84,7 @@ class BusResultTest(unittest.TestCase):
     def test_outage_before_first_bus(self):
         """凌晨要顯示斷線中，不能倒數今晚的末班車。"""
         text, countdown = self.show("二林轉運站", "西港", taiwan_time(date(2026, 12, 30), 3, 12))
-        for expected in ("斷線中，今天的首班車還沒開", "距離首班車還有 2 小時 48 分", "今天的首班車",
+        for expected in ("斷線中，今天的首班車還沒開", "距離首班車還有\n2 小時 48 分", "今天的首班車",
                          "12/29（二）18:26（推估）～06:00（表訂），共約 11 小時 34 分"):
             self.assertIn(expected, text)
         self.assertNotIn("今晚已無車", text)
@@ -93,7 +93,7 @@ class BusResultTest(unittest.TestCase):
     def test_outage_after_last_bus(self):
         text, _ = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 22, 0))
         self.assertIn("斷線中，今晚已無車", text)
-        self.assertIn("距離首班車還有 8 小時", text)
+        self.assertIn("距離首班車還有\n8 小時", text)
 
     def test_no_outage_while_running_or_expired(self):
         running, _ = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 12, 0))
@@ -1116,7 +1116,7 @@ class PageTest(unittest.TestCase):
         text = get_text(box)
         recorded = live.get_snapshot_time(live.SNAPSHOT_RUNNING)
         self.assertIn(f"假設現在是快照的錄製時間 {recorded:%Y-%m-%d %H:%M}", text)
-        self.assertIn("錄製當時，距離斷線還有 約 ", text)
+        self.assertIn("錄製當時，距離斷線還有\n約 ", text)
         self.assertIn("18:26（推估）", text)
         self.assertNotIn("距離首班車還有", text)
         # 不逐秒倒數，也不能傳出過去的時刻
