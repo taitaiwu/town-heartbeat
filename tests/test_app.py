@@ -81,6 +81,38 @@ class BusResultTest(unittest.TestCase):
         self.assertIn("12/29（二）", text)
         self.assertIsNone(countdown.last_ms)
 
+    def test_outage_before_first_bus(self):
+        """凌晨要顯示斷線中，不能倒數今晚的末班車。"""
+        text, countdown = self.show("二林轉運站", "西港", taiwan_time(date(2026, 12, 30), 3, 12))
+        for expected in ("斷線中，今天的首班車還沒開", "距離首班車還有 2 小時 48 分", "今天的首班車",
+                         "12/29（二）18:26（推估）～06:00（表訂），共約 11 小時 34 分"):
+            self.assertIn(expected, text)
+        self.assertNotIn("今晚已無車", text)
+        self.assertIsNone(countdown.last_ms)
+
+    def test_outage_after_last_bus(self):
+        text, _ = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 22, 0))
+        self.assertIn("斷線中，今晚已無車", text)
+        self.assertIn("距離首班車還有 8 小時", text)
+
+    def test_no_outage_while_running_or_expired(self):
+        running, _ = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 12, 0))
+        self.assertNotIn("斷線", running)
+        expired, _ = self.show("二林轉運站", "西港", taiwan_time(date(2027, 1, 25), 3, 0), expired=True)
+        self.assertNotIn("斷線時段", expired)
+
+    def test_uncertain_outage(self):
+        """有班次缺少時刻時，不能斷定現在是斷線中。"""
+        text, _ = self.show("車路口", "長順街口", taiwan_time(MONDAY, 3, 0))
+        self.assertIn("查得到時刻的班次，今天都還沒開", text)
+        self.assertIn("實際的斷線時段可能較短", text)
+        self.assertNotIn("斷線中", text)
+
+    def test_format_duration(self):
+        for minutes, expected in [(0, "不到 1 分鐘"), (59, "59 分"), (120, "2 小時"), (1501, "1 天 1 小時 1 分")]:
+            with self.subTest(minutes=minutes):
+                self.assertEqual(app.format_duration(timedelta(minutes=minutes)), expected)
+
     def test_no_service(self):
         text, countdown = self.show("三塊厝（溪湖鎮，6715、6716、6743）", "大城", taiwan_time(MONDAY, 12, 0))
         self.assertIn("當日無班次", text)
@@ -162,9 +194,39 @@ class FamilyMessageTest(unittest.TestCase):
             "依班表，從二林轉運站往西港的末班車（18:26）已經開走了。我在二林轉運站，可以來接我嗎？",
         )
 
+    def test_pickup_after_midnight(self):
+        """凌晨首班車還沒開，仍可以請家人來接，並寫出首班車時刻。"""
+        box = self.show("二林轉運站", "西港", taiwan_time(date(2026, 12, 30), 3, 12))
+        click_button(box, app.MESSAGE_PICKUP)
+        self.assertEqual(
+            self.get_message(box),
+            "依班表，從二林轉運站往西港的末班車（18:26）已經開走了。首班車要等到 06:00。"
+            "我在二林轉運站，可以來接我嗎？",
+        )
+        texts = self.list_flex_texts(self.get_share(box).flex["contents"])
+        self.assertIn("首班車要等到 06:00。我在二林轉運站，可以來接我嗎？", texts)
+        self.assertIn("18:26", texts)
+
+    def test_find_missed_bus(self):
+        """當天沒有車也能用；到了中午、隔了兩天、不確定或過期就不行。"""
+        last_bus = {"departure": taiwan_time(MONDAY, 21, 0)}
+        def find(hours, is_certain=True, expired=False):
+            result = {"status": timetable.STATUS_NO_SERVICE, "missing_trips": [], "last_bus": None,
+                      "outage": {"last_bus": last_bus, "first_bus": None, "is_certain": is_certain}}
+            return app.find_missed_bus(result, last_bus["departure"] + timedelta(hours=hours), expired)
+
+        self.assertEqual(find(4), last_bus)  # 隔天 01:00
+        self.assertEqual(find(14), last_bus)  # 隔天 11:00
+        self.assertIsNone(find(15))  # 隔天 12:00
+        self.assertIsNone(find(28))  # 兩天後 01:00
+        self.assertIsNone(find(4, is_certain=False))
+        self.assertIsNone(find(4, expired=True))
+
     def test_no_pickup_unless_last_bus_is_certain(self):
         """還有車、班表過期、班次缺少時刻時，都不能說末班車已經開走。"""
         boxes = [
+            self.show("二林轉運站", "西港", taiwan_time(date(2027, 1, 25), 3, 0), expired=True),
+            self.show("車路口", "長順街口", taiwan_time(MONDAY, 3, 0)),
             self.show("二林轉運站", "西港", taiwan_time(MONDAY, 12, 0)),
             self.show("二林轉運站", "西港", taiwan_time(date(2027, 1, 25), 22, 0), expired=True),
             self.show("車路口", "長順街口", taiwan_time(MONDAY, 23, 59)),

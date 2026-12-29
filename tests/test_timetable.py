@@ -158,6 +158,54 @@ class RuleTest(unittest.TestCase):
             result["next_first_bus"]["departure"], taiwan_time(tomorrow, 8, 0)
         )
 
+    def check_outage(self, result, last_departure, first_departure):
+        self.assertEqual(result["outage"]["last_bus"]["departure"], last_departure)
+        self.assertEqual(result["outage"]["first_bus"]["departure"], first_departure)
+
+    def test_outage_before_first_bus(self):
+        """凌晨首班車還沒開，斷線時段從前一天末班車算起。"""
+        friday = SATURDAY - timedelta(days=1)
+        result = timetable.find_buses("中途", "家", taiwan_time(SATURDAY, 3, 0))
+        self.assertEqual(result["status"], timetable.STATUS_NOT_STARTED)
+        self.assertEqual(result["next_bus"]["trip_id"], "假日班")
+        self.check_outage(result, taiwan_time(friday, 21, 20), taiwan_time(SATURDAY, 10, 20))
+        self.assertTrue(result["outage"]["is_certain"])
+
+    def test_outage_is_the_same_before_and_after_midnight(self):
+        """同一段斷線時間，過了午夜查詢的結果不變。"""
+        friday = SATURDAY - timedelta(days=1)
+        before = timetable.find_buses("中途", "家", taiwan_time(friday, 23, 59))
+        after = timetable.find_buses("中途", "家", taiwan_time(SATURDAY, 0, 0))
+        self.assertEqual(before["status"], timetable.STATUS_ENDED)
+        self.assertEqual(after["status"], timetable.STATUS_NOT_STARTED)
+        self.assertEqual(before["outage"], after["outage"])
+
+    def test_outage_ends_when_first_bus_leaves(self):
+        """首班車發車的那一刻仍算斷線，過 1 秒就恢復。"""
+        on_time = timetable.find_buses("中途", "家", taiwan_time(MONDAY, 8, 20))
+        late = timetable.find_buses("中途", "家", taiwan_time(MONDAY, 8, 20, 1))
+        self.assertEqual(on_time["status"], timetable.STATUS_NOT_STARTED)
+        self.assertEqual(late["status"], timetable.STATUS_RUNNING)
+        self.assertIsNone(late["outage"])
+
+    def test_outage_covers_days_without_service(self):
+        """中間幾天沒有車時，斷線時段延續到下一個有車的日子。"""
+        last_saturday = SATURDAY - timedelta(days=7)
+        result = timetable.find_buses("夜站", "夜家", taiwan_time(MONDAY, 12, 0))
+        self.assertEqual(result["status"], timetable.STATUS_NO_SERVICE)
+        self.check_outage(result, taiwan_time(last_saturday, 23, 50), taiwan_time(SATURDAY, 23, 50))
+
+    def test_outage_with_missing_trip_is_not_certain(self):
+        """缺少時刻的班次可能在這段時間行駛，不能當成確定的斷線時段。"""
+        result = timetable.find_buses("車站", "家", taiwan_time(MONDAY, 3, 0))
+        self.assertEqual(result["status"], timetable.STATUS_NOT_STARTED)
+        self.assertFalse(result["outage"]["is_certain"])
+
+    def test_no_outage_without_times(self):
+        for origin, home in [("不存在", "家"), ("車站", "新站")]:
+            with self.subTest(origin=origin, home=home):
+                self.assertIsNone(timetable.find_buses(origin, home, taiwan_time(MONDAY, 3, 0))["outage"])
+
     def test_opposite_direction_is_excluded(self):
         trips = timetable.get_departures("車站", "家", MONDAY)
         self.assertEqual([bus["trip_id"] for bus in trips], ["平日早班", "平日末班"])

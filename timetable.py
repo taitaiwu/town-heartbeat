@@ -33,8 +33,9 @@ PROFILE_DIR = Path(__file__).resolve().parent / "data" / "profile"
 # 用固定時差，就不必依賴伺服器有沒有安裝時區資料。
 TAIWAN_TIME = timezone(timedelta(hours=8), "Asia/Taipei")
 
-# find_buses() 會回傳的五種狀態
+# find_buses() 會回傳的六種狀態
 STATUS_RUNNING = "還有車"
+STATUS_NOT_STARTED = "首班車還沒開"
 STATUS_ENDED = "今晚已無車"
 STATUS_NO_SERVICE = "當日無班次"
 STATUS_NO_TIME = "缺少時刻"
@@ -43,7 +44,7 @@ STATUS_NO_DATA = "查無資料"
 # 班表中星期一到星期日的欄位名稱
 WEEKDAY_COLUMNS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
-# 找下一個營運日時，最多往後看幾天
+# 找前一個或下一個營運日時，最多看幾天
 MAX_DAYS_AHEAD = 14
 
 # 班表資料日期超過幾天就算過期
@@ -557,25 +558,64 @@ def find_last_scheduled_bus(departures):
     return scheduled[-1] if scheduled else None
 
 
-def find_next_first_bus(origin, home, service_date):
-    """找出之後第一個有車的營運日的首班車，找不到時回傳 None。"""
+def find_service_day(origin, home, service_date, step):
+    """找出最近一個有車的營運日，回傳（日期, 班次）。step 是 1 往後找，是 -1 往前找。
+
+    找不到時回傳（None, 空清單）。
+    """
     for days in range(1, MAX_DAYS_AHEAD + 1):
-        departures = get_departures(origin, home, service_date + timedelta(days=days))
+        day = service_date + timedelta(days=days * step)
+        departures = get_departures(origin, home, day)
         if departures:
-            return departures[0]
-    return None
+            return day, departures
+    return None, []
+
+
+def has_missing_trips(origin, home, first_day, last_day):
+    """這段日期內（包含頭尾），是否有行駛但缺少時刻的班次。"""
+    day = first_day
+    while day <= last_day:
+        if any(trip["runs_today"] for trip in list_missing_trips(origin, home, day)):
+            return True
+        day += timedelta(days=1)
+    return False
+
+
+def find_outage(origin, home, service_date, departures, status):
+    """找出現在所在的斷線時段：末班車發車後，到下一班首班車發車前。
+
+    departures 是 service_date 當天的班次。回傳的 dict：
+        last_bus    斷線前的末班車
+        first_bus   恢復後的首班車
+        is_certain  這段期間沒有缺少時刻的班次；有的話實際時段可能較短
+    前後 14 天內找不到末班車或首班車時，回傳 None。
+    """
+    start_day, before = service_date, departures
+    end_day, after = service_date, departures
+    if status != STATUS_ENDED:
+        start_day, before = find_service_day(origin, home, service_date, -1)
+    if status != STATUS_NOT_STARTED:
+        end_day, after = find_service_day(origin, home, service_date, 1)
+    if not before or not after:
+        return None
+    return {
+        "last_bus": before[-1],
+        "first_bus": after[0],
+        "is_certain": not has_missing_trips(origin, home, start_day, end_day),
+    }
 
 
 def find_buses(origin, home, now):
     """找出下一班車與末班車。now 必須是帶有時區的時間。
 
     回傳的 dict：
-        status          五種狀態之一
+        status          六種狀態之一
         service_date    計算所用的營運日
         next_bus        下一班車；沒有時為 None
         last_bus        該營運日的末班車，可能已經開走；沒有時為 None
         last_scheduled_bus  該營運日最後一班在出發站有表訂時刻的車；沒有時為 None
         next_first_bus  今天沒有車可搭時，下一個營運日的首班車
+        outage          現在所在的斷線時段，格式見 find_outage()；還有車或查不到時為 None
         has_suspension  該營運日是否有多條路線停駛（多半是國定假日）
         missing_trips   兩站之間有直達車、但班表缺少時刻的班次；有的話末班車不能確定
     """
@@ -599,11 +639,17 @@ def find_buses(origin, home, now):
         "last_bus": departures[-1] if departures else None,
         "last_scheduled_bus": find_last_scheduled_bus(departures),
         "next_first_bus": None,
+        "outage": None,
         "has_suspension": has_suspension(service_date),
         "missing_trips": list_missing_trips(origin, home, service_date),
     }
     if remaining:
         result["next_bus"] = remaining[0]
+        # 今天的車都還沒開，仍在前一班末班車之後的斷線時段。
+        # 營運日是昨天時，剩下的是跨午夜的車，算還有車
+        if service_date == now.date() and len(remaining) == len(departures):
+            result["status"] = STATUS_NOT_STARTED
+            result["outage"] = find_outage(origin, home, service_date, departures, STATUS_NOT_STARTED)
         return result
 
     if departures:
@@ -617,5 +663,7 @@ def find_buses(origin, home, now):
         result["status"] = STATUS_NO_DATA
         return result
 
-    result["next_first_bus"] = find_next_first_bus(origin, home, service_date)
+    _, next_departures = find_service_day(origin, home, service_date, 1)
+    result["next_first_bus"] = next_departures[0] if next_departures else None
+    result["outage"] = find_outage(origin, home, service_date, departures, result["status"])
     return result

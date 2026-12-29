@@ -152,6 +152,9 @@ OTHER_RIDE = "其他班次（不寫時刻）"
 RIDE_EARLY = timedelta(minutes=15)
 RIDE_LATE = timedelta(minutes=60)
 
+# 過了午夜，仍可以為昨晚的末班車傳「請家人來接」，到中午 12 點為止
+PICKUP_END_HOUR = 12
+
 # 依班表再幾分鐘到站時，提醒使用者傳「快到站了」
 ARRIVING_SOON = timedelta(minutes=10)
 
@@ -652,15 +655,46 @@ def LiveArrivals(origin, home, now, use_snapshot, on_use_snapshot):
         solara.Text(f"尚未納入即時到站的路線：{'、'.join(others)}。可用下方的「官方即時動態」查詢。")
 
 
+def format_duration(duration):
+    """把時間長度換成文字，不足一分鐘的部分捨去。"""
+    minutes = int(duration.total_seconds() // 60)
+    if minutes < 1:
+        return "不到 1 分鐘"
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = [(days, "天"), (hours, "小時"), (minutes, "分")]
+    return " ".join(f"{number} {unit}" for number, unit in parts if number)
+
+
+@solara.component
+def OutageNotice(outage, now):
+    """斷線時段：末班車發車後，到下一班首班車發車前。"""
+    last_bus, first_bus = outage["last_bus"], outage["first_bus"]
+    today = now.date()
+    # 頭尾有一個是推估時刻，長度就只是大約
+    is_estimated = "推估" in (last_bus["departure_type"], first_bus["departure_type"])
+    length = ("約 " if is_estimated else " ") + format_duration(first_bus["departure"] - last_bus["departure"])
+    wait = ("約 " if first_bus["departure_type"] == "推估" else "") + format_duration(first_bus["departure"] - now)
+    with solara.Column(gap="4px", classes=["bus-card"]):
+        solara.Text(f"距離首班車還有 {wait}", style={"font-size": "20px", "font-weight": "bold"})
+        solara.Text(
+            f"斷線時段：{format_time(last_bus['departure'], today)}（{last_bus['departure_type']}）"
+            f"～{format_time(first_bus['departure'], today)}（{first_bus['departure_type']}），共{length}"
+        )
+        if not outage["is_certain"]:
+            solara.Text("只依查得到時刻的班次計算，實際的斷線時段可能較短。", classes=["note"])
+
+
 @solara.component
 def BusResult(result, now, expired, on_refresh):
-    """依五種狀態顯示結果。expired 為真，或末班車無法確定時，不倒數。"""
+    """依六種狀態顯示結果。expired 為真，或末班車無法確定時，不倒數。"""
     today = now.date()
     status = result["status"]
     next_bus, last_bus = result["next_bus"], result["last_bus"]
     scheduled_bus, first_bus = result["last_scheduled_bus"], result["next_first_bus"]
 
     missing_trips = result["missing_trips"]
+    outage = result["outage"]
     uncertain = is_uncertain(result)
     last_title = "目前查得到的最晚一班" if uncertain else "末班車"
 
@@ -680,7 +714,11 @@ def BusResult(result, now, expired, on_refresh):
     if status == timetable.STATUS_ENDED and uncertain:
         solara.Info("查得到的班次都已開走。")
     elif status == timetable.STATUS_ENDED:
-        solara.Info("今晚已無車。末班車依班表已經開走。")
+        solara.Info("斷線中，今晚已無車。末班車依班表已經開走。")
+    elif status == timetable.STATUS_NOT_STARTED and outage and outage["is_certain"]:
+        solara.Info("斷線中，今天的首班車還沒開。")
+    elif status == timetable.STATUS_NOT_STARTED:
+        solara.Info("查得到時刻的班次，今天都還沒開。")
     elif status == timetable.STATUS_NO_SERVICE and uncertain:
         solara.Info("查得到時刻的班次今天都不行駛。")
     elif status == timetable.STATUS_NO_SERVICE:
@@ -691,8 +729,12 @@ def BusResult(result, now, expired, on_refresh):
     if needs_holiday_warning(result):
         solara.Warning("適逢國定假日或停駛日，班次可能與平常不同，請先向業者確認。")
 
+    # 班表過期後時刻不可靠，不計算斷線時段
+    if outage and not expired:
+        OutageNotice(outage, now)
+
     if next_bus and next_bus["trip_id"] != last_bus["trip_id"]:
-        BusCard("下一班車", next_bus, today)
+        BusCard("今天的首班車" if status == timetable.STATUS_NOT_STARTED else "下一班車", next_bus, today)
     if last_bus:
         BusCard(last_title, last_bus, today)
     if scheduled_bus and last_bus["departure_type"] != "表訂":
@@ -722,11 +764,34 @@ def list_rides(origin, home, now):
     return rides
 
 
-def make_pickup_message(origin, home, last_bus):
+def find_missed_bus(result, now, expired):
+    """找出已經開走的末班車，用來請家人來接。不能確定沒有車時回傳 None。"""
+    if expired or is_uncertain(result):
+        return None
+    if result["status"] == timetable.STATUS_ENDED:
+        return result["last_bus"]
+    # 過了午夜就算新的一天，要從斷線時段找前一班末班車
+    outage = result["outage"]
+    if not outage or not outage["is_certain"] or now.hour >= PICKUP_END_HOUR:
+        return None
+    yesterday = now.date() - timedelta(days=1)
+    if outage["last_bus"]["departure"].date() < yesterday:
+        return None
+    return outage["last_bus"]
+
+
+def make_first_bus_note(first_bus, now):
+    """首班車就在今天時，告訴家人要等到幾點。"""
+    if first_bus and first_bus["departure"].date() == now.date():
+        return f"首班車要等到 {first_bus['departure']:%H:%M}。"
+    return ""
+
+
+def make_pickup_message(origin, home, last_bus, first_bus_note=""):
     """末班車已經開走，請家人來接。"""
     return (
         f"依班表，從{origin}往{home}的末班車（{last_bus['departure']:%H:%M}）已經開走了。"
-        f"我在{origin}，可以來接我嗎？"
+        f"{first_bus_note}我在{origin}，可以來接我嗎？"
     )
 
 
@@ -750,10 +815,10 @@ def make_card(kind, message, route="", clock="", clock_note=""):
     }
 
 
-def make_pickup_card(origin, home, last_bus):
+def make_pickup_card(origin, home, last_bus, first_bus_note=""):
     """「請家人來接」的卡片。"""
     return make_card(
-        MESSAGE_PICKUP, f"我在{origin}，可以來接我嗎？", f"{origin} → {home}",
+        MESSAGE_PICKUP, f"{first_bus_note}我在{origin}，可以來接我嗎？", f"{origin} → {home}",
         f"{last_bus['departure']:%H:%M}", "末班車發車時刻（依班表）",
     )
 
@@ -822,12 +887,14 @@ def FamilyMessage(origin, home, result, now, expired):
     uncertain = is_uncertain(result)
     # 班表過期時，時刻不可靠，只留下不寫時刻的選項
     rides = {} if expired else list_rides(origin, home, now)
-    if result["status"] in (timetable.STATUS_NO_SERVICE, timetable.STATUS_NO_DATA) and not uncertain and not rides:
+    missed_bus = find_missed_bus(result, now, expired)
+    no_bus = result["status"] in (timetable.STATUS_NO_SERVICE, timetable.STATUS_NO_DATA) and not uncertain
+    if no_bus and not rides and not missed_bus:
         return
 
     kinds = [MESSAGE_BOARDED, MESSAGE_ARRIVING]
-    # 確定今晚沒有車時，才能說末班車已經開走
-    if result["status"] == timetable.STATUS_ENDED and not uncertain and not expired:
+    # 確定沒有車時，才能說末班車已經開走
+    if missed_bus:
         kinds.insert(0, MESSAGE_PICKUP)
     chosen = kind if kind in kinds else None
     ride_labels = [*rides, OTHER_RIDE]
@@ -847,8 +914,10 @@ def FamilyMessage(origin, home, result, now, expired):
 
         text, card = "", None
         if chosen == MESSAGE_PICKUP:
-            text = make_pickup_message(origin, home, result["last_bus"])
-            card = make_pickup_card(origin, home, result["last_bus"])
+            outage = result["outage"]
+            first_bus_note = make_first_bus_note(outage and outage["first_bus"], now)
+            text = make_pickup_message(origin, home, missed_bus, first_bus_note)
+            card = make_pickup_card(origin, home, missed_bus, first_bus_note)
         elif chosen:
             solara.Select("您搭的是哪一班？", values=ride_labels, value=chosen_ride, on_value=set_ride)
             if chosen_ride and chosen == MESSAGE_BOARDED:
