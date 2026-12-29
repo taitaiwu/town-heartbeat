@@ -51,9 +51,27 @@ class ArgumentTest(unittest.TestCase):
     def test_count_is_limited(self):
         self.assertEqual(probe_live.read_run_arguments(["run", "1"]), (1, "n1"))
         self.assertEqual(probe_live.read_run_arguments(["run", "10", "a1"]), (10, "a1"))
-        for text in ("run 3", "run 11 a1", "run 0 a1", "run", "run x a1", "run 1 b2", "show 1 a1"):
+        self.assertEqual(probe_live.read_run_arguments(["run", "1", "city_n1"]), (1, "city_n1"))
+        for text in ("run 3", "run 11 a1", "run 0 a1", "run", "run x a1", "run 1 b2", "run 3 city_n1", "show 1 a1"):
             with self.subTest(text):
                 self.assertIsNone(probe_live.read_run_arguments(text.split()))
+
+
+class CityTest(unittest.TestCase):
+    """市區公車用另一支 API，存檔名稱不可和公路客運的快照混在一起。"""
+
+    def test_dataset_is_found_from_source(self):
+        for dataset, (path, _, prefix) in probe_live.DATASETS.items():
+            self.assertEqual(probe_live.get_dataset("TDX " + path), dataset)
+            self.assertEqual(prefix.startswith("live_city"), dataset.startswith("city"))
+        with self.assertRaises(DownloadError):
+            probe_live.get_dataset("TDX 其他資料")
+
+    def test_city_asks_for_its_own_time_column(self):
+        for dataset in ("city_n1", "city_a1"):
+            columns = probe_live.DATASETS[dataset][1].split(",")
+            self.assertIn("SrcUpdateTime", columns)
+            self.assertNotIn("SrcTransTime", columns)
 
 
 class RunTest(unittest.TestCase):
@@ -70,7 +88,7 @@ class RunTest(unittest.TestCase):
             (probe_daytime, "wait_until", lambda target: True),
             (probe_live, "RAW_DIR", self.folder),
             (probe_live, "SECONDS_BETWEEN_PROBES", 1),
-            (probe_live, "get_route_ids", lambda: ["THB6710"]),
+            (probe_live, "get_route_ids", lambda dataset="n1": ["THB6710"]),
             (probe_live, "load_env_file", lambda: None),
             (probe_live, "get_token", lambda: "token"),
             (probe_live, "call_tdx", self.call_tdx),

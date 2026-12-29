@@ -162,7 +162,7 @@ LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&
 
 LIMITS = """
 - **末班車與倒數依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。
-- **即時到站只有公路客運，** 共 54 條路線，不含市區公車。沒有資料不代表沒有車。
+- **即時到站涵蓋班表中的 54 條公路客運與 16 條市區公車。** 沒有資料不代表沒有車。
 - **推估時刻可能不準。** 業者通常只公告起站的發車時刻，中途各站是推估值，請提早到站等車。
 - **部分班次缺少時刻。** TDX 有些班次只給前幾站的時刻，查到相關路線時會顯示提醒。
 - **國定假日班次可能不同。** 停駛資料只到 2027 年 1 月 3 日，之後的假日不會出現提醒。
@@ -187,7 +187,7 @@ MAP_LIMITS = """
 - **中途各站的時刻是推估值，** 接近 19:00 的班次可能前後有出入。
 - **沒有扣除國定假日停駛，** 也尚未納入幸福巴士。
 - **比例以官方面積計算。** 圖上沿海鄉鎮的範圍比官方面積大，推測包含潮間帶或海域。
-- **公車位置只有公路客運，** 共 54 條路線，不含市區公車。沒有光標不代表沒有車。
+- **公車位置涵蓋班表中的 54 條公路客運與 16 條市區公車。** 沒有光標不代表沒有車。
 - **公車的移動路徑是推估的。** GPS 位置約每分鐘更新一次，兩次之間以直線連接，轉彎時會偏離道路。
 - **公車畫面比實際慢約 1.5 分鐘，** 請勿用來判斷車子是否已經到站；超過 5 分鐘沒有回報的車不會顯示。
 """
@@ -581,15 +581,16 @@ def LivePanel(data, routes, now):
             f"{item['sub_route_name']}（{item['operator']}）：{format_arrival(item, reference, is_snapshot)}"
         )
     solara.Text("每條路線只顯示最近的一班。沒有資料不代表沒有車，末班車請看下方的班表。")
-    solara.Text("來源：交通部運輸資料流通服務平臺（TDX）公路客運預估到站")
+    solara.Text(f"來源：交通部運輸資料流通服務平臺（TDX）{'與'.join(live.list_systems(routes))}預估到站")
 
 
 @solara.component
 def LiveSection(routes, now, use_snapshot, on_use_snapshot):
     """即時到站區塊。在背景取得資料，等候時不會卡住畫面。now 改變時會重新取得。"""
+    systems = live.list_systems(routes)
     task = solara.lab.use_task(
-        lambda: live.get_live_data(use_snapshot),
-        dependencies=[now, use_snapshot],
+        lambda: live.get_live_data(use_snapshot, systems),
+        dependencies=[now, use_snapshot, systems],
         raise_error=False,
     )
     # 更新時先保留上一次的結果，畫面才不會每分鐘閃一下
@@ -906,8 +907,9 @@ def AlertPanel(home, ranges, use_snapshot):
     alert, set_alert = solara.use_state(ALERT_WAITING)
     # 數字加 1 就會重新取得資料
     tick, set_tick = solara.use_state(0)
+    systems = live.list_systems(ranges)
     task = solara.lab.use_task(
-        lambda: live.get_live_data(use_snapshot), dependencies=[tick, use_snapshot], raise_error=False
+        lambda: live.get_live_data(use_snapshot, systems), dependencies=[tick, use_snapshot, systems], raise_error=False
     )
     data = task.value or task.latest
     now = timetable.get_taiwan_now()
@@ -979,7 +981,7 @@ def AlertPanel(home, ranges, use_snapshot):
     if usable:
         solara.Text(
             f"資料種類：{data['kind']}｜資料時間：{data['fetched_at']:%Y-%m-%d %H:%M}｜"
-            "來源：交通部運輸資料流通服務平臺（TDX）公路客運預估到站",
+            f"來源：交通部運輸資料流通服務平臺（TDX）{'與'.join(systems)}預估到站",
             classes=["note"],
         )
     solara.Text("資料約每分鐘更新一次，提醒可能會晚一點，建議提早幾站。給家人的訊息要由您按下傳送。", classes=["note"])
@@ -1272,7 +1274,7 @@ def BusPanel(data, error, shown_count, total_count, is_moving):
                 f"畫面比實際慢約 {BUS_DELAY_SECONDS} 秒，剛打開時可能要等 1–2 分鐘，車子才會開始移動。"
             )
     solara.Text("箭頭是行駛方向，圓點是停著或方向不明的車。點選可以看路線與回報時間。")
-    solara.Text("來源：交通部運輸資料流通服務平臺（TDX）公路客運動態定時資料，共 54 條路線，不含市區公車")
+    solara.Text("來源：交通部運輸資料流通服務平臺（TDX）動態定時資料，涵蓋班表中的 54 條公路客運與 16 條市區公車")
 
 
 @solara.component
@@ -1291,7 +1293,7 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
 
     # 開關關閉時不取得資料，節省 TDX 額度。now 每分鐘改變一次，才會重新取得
     task = solara.lab.use_task(
-        lambda: live.get_vehicle_data(use_snapshot) if show_buses else None,
+        lambda: live.get_vehicle_data(use_snapshot, tuple(live.ALL_ROUTE_IDS)) if show_buses else None,
         dependencies=[show_buses, use_snapshot, now if show_buses else None],
         raise_error=False,
     )
@@ -1333,7 +1335,7 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
                 Chart(figure, dependencies=[day_type, period, focus, shown, height])
 
         with solara.Column(classes=["card", "area-details"]):
-            solara.Switch(label="顯示行駛中的公車（部分路線）", value=show_buses, on_value=switch_buses)
+            solara.Switch(label="顯示行駛中的公車", value=show_buses, on_value=switch_buses)
             if use_bus_map:
                 solara.Switch(label="顯示街道底圖", value=show_base, on_value=set_show_base)
             if show_buses:

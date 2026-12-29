@@ -15,7 +15,7 @@ import time
 import unittest
 import urllib.error
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -337,14 +337,88 @@ class RequestTest(LiveTestCase):
         self.assertGreaterEqual(live.RETRY_SECONDS, 60)
 
     def test_routes_match_the_timetable(self):
-        """即時資料涵蓋班表中的全部公路客運，路線代碼是 trip_id 的前 7 個字。"""
-        rows = timetable.run_query(
-            "SELECT DISTINCT left(trip_id, 7) AS route_id FROM stop_times WHERE trip_id LIKE ?",
-            ["THB%"],
+        """即時資料涵蓋班表中的全部路線，路線代碼是 trip_id 的前 7 個字。"""
+        for prefix, route_ids in (("THB%", live.ROUTE_IDS), ("CHA%", live.CITY_ROUTE_IDS)):
+            rows = timetable.run_query(
+                "SELECT DISTINCT left(trip_id, 7) AS route_id FROM stop_times WHERE trip_id LIKE ?",
+                [prefix],
+            )
+            self.assertEqual(sorted(route_ids), sorted(row["route_id"] for row in rows))
+
+
+class CityTest(LiveTestCase):
+    """檢查市區公車的查詢，以及和公路客運合併的規則。"""
+
+    BOTH = (live.INTERCITY, live.CITY)
+
+    def setUp(self):
+        super().setUp()
+        self.city_snapshot = live.make_result(live.KIND_SNAPSHOT, [{"StopUID": "市區快照站"}], SNAPSHOT_TIME)
+        cache = live.LiveCache(
+            self.city_snapshot, clock=lambda: self.now, request=live.request_city_live_rows, tokens=self.cache.tokens
         )
-        expected = {row["route_id"] for row in rows}
-        self.assertEqual(set(live.ROUTE_IDS), expected)
-        self.assertEqual(len(live.ROUTE_IDS), len(expected))
+        for name, value in (("_city_cache", cache), ("_city_snapshot", self.city_snapshot)):
+            patcher = patch.object(live, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def make(self, kind, name, minutes=0, message=""):
+        moment = SNAPSHOT_TIME + timedelta(minutes=minutes)
+        return live.make_result(kind, [{"PlateNumb": name}], moment, message)
+
+    def combine(self, intercity, city):
+        return live.combine_results({live.INTERCITY: intercity, live.CITY: city})
+
+    def test_only_asks_for_needed_system(self):
+        live.get_live_data()
+        self.assertTrue(self.tdx.requests[0].full_url.startswith(live.LIVE_URL + "?"))
+        live.get_live_data(systems=(live.CITY,))
+        self.assertEqual(len(self.tdx.requests), 2)
+        address = self.tdx.requests[1].full_url
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(address).query)
+        self.assertTrue(address.startswith(live.CITY_LIVE_URL + "?"))
+        self.assertIn("DataTime", query["$select"][0].split(","))
+        self.assertEqual(query["$filter"][0].count("RouteUID eq"), len(live.CITY_ROUTE_IDS))
+
+    def test_both_share_login_and_cache(self):
+        for _ in range(3):
+            result = live.get_live_data(systems=self.BOTH)
+        self.assertEqual((self.tdx.logins, len(self.tdx.requests)), (1, 2))
+        self.assertEqual((result["kind"], len(result["rows"])), (live.KIND_LIVE, 2 * len(ROWS)))
+
+    def test_snapshot_mode_does_not_connect(self):
+        result = live.get_live_data(True, self.BOTH)
+        self.assertEqual([row["StopUID"] for row in result["rows"]], ["快照站", "市區快照站"])
+        self.assertEqual((self.tdx.logins, len(self.tdx.requests)), (0, 0))
+
+    def test_snapshot_is_never_mixed_with_current_data(self):
+        result = self.combine(self.make(live.KIND_LIVE, "A", 60), self.make(live.KIND_SNAPSHOT, "B", 0, "HTTP 429"))
+        self.assertEqual((result["kind"], result["rows"]), (live.KIND_LIVE, [{"PlateNumb": "A"}]))
+        self.assertEqual(result["message"], "市區公車：HTTP 429")
+
+    def test_mixed_result_is_not_called_live(self):
+        result = self.combine(
+            self.make(live.KIND_LIVE, "A", 2), self.make(live.KIND_LAST_SUCCESS, "B", 1, "HTTP 429"))
+        self.assertEqual((result["kind"], len(result["rows"])), (live.KIND_LAST_SUCCESS, 2))
+        self.assertEqual(result["fetched_at"], SNAPSHOT_TIME + timedelta(minutes=1))
+
+    def test_old_result_is_dropped(self):
+        result = self.combine(
+            self.make(live.KIND_LIVE, "A", 30), self.make(live.KIND_LAST_SUCCESS, "B", 0, "HTTP 429"))
+        self.assertEqual((result["kind"], result["rows"]), (live.KIND_LIVE, [{"PlateNumb": "A"}]))
+
+    def test_nothing_available(self):
+        empty = live.make_result(live.KIND_NONE, [], None, "沒有快照檔")
+        result = self.combine(empty, empty)
+        self.assertEqual(result["kind"], live.KIND_NONE)
+        self.assertIn("市區公車：沒有快照檔", result["message"])
+
+    def test_frames_are_paired_from_the_newest(self):
+        first, last = self.make(live.KIND_LIVE, "A1", 0), self.make(live.KIND_LIVE, "A2", 1)
+        intercity = {**last, "frames": first["frames"] + last["frames"]}
+        frames = self.combine(intercity, self.make(live.KIND_LIVE, "B", 1))["frames"]
+        plates = [[row["PlateNumb"] for row in frame["rows"]] for frame in frames]
+        self.assertEqual(plates, [["A1"], ["A2", "B"]])
 
 
 def make_row(sub_route, stop, status=0, seconds=None, sent="2026-12-26T14:00:00+08:00"):
@@ -425,7 +499,20 @@ class ArrivalTest(unittest.TestCase):
     def test_covered_routes(self):
         self.assertTrue(live.is_covered("THB6738A1"))
         self.assertTrue(live.is_covered("THB629001"))
-        self.assertFalse(live.is_covered("CHA001601"))
+        self.assertTrue(live.is_covered("CHA0625B2"))
+        self.assertFalse(live.is_covered("CHA999901"))
+
+    def test_city_arrival_uses_data_time(self):
+        """市區公車沒有 SrcTransTime，要從 DataTime 起算。"""
+        row = {"SubRouteUID": "CHA001602", "StopUID": "S1", "StopStatus": 0, "EstimateTime": 60,
+               "DataTime": "2026-12-29T17:23:59+08:00"}
+        items = live.find_arrivals([row], [make_route("CHA001602", "16路", "S1")])
+        self.assertEqual(f"{items[0]['arrival']:%H:%M:%S}", "17:24:59")
+
+    def test_list_systems(self):
+        intercity, city = make_route("THB671001", "6710", "S1"), make_route("CHA001601", "16路", "S1")
+        self.assertEqual(live.list_systems([intercity]), (live.INTERCITY,))
+        self.assertEqual(live.list_systems([city, intercity, city]), (live.INTERCITY, live.CITY))
 
 
 def make_vehicle(plate="A", time="14:00:00", **changes):

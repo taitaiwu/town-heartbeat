@@ -329,8 +329,8 @@ class LiveArrivalsTest(unittest.TestCase):
     def show(self, origin, home, answer):
         self.calls = []
 
-        def fake_get(use_snapshot=False):
-            self.calls.append(use_snapshot)
+        def fake_get(use_snapshot=False, systems=()):
+            self.calls.append((use_snapshot, systems))
             if isinstance(answer, Exception):
                 raise answer
             return answer
@@ -354,11 +354,18 @@ class LiveArrivalsTest(unittest.TestCase):
     def test_covered_route_loads_once(self):
         box = self.show("二林轉運站", "西港", live.make_result(live.KIND_NONE, [], None, "測試訊息"))
         self.wait_for(box, "測試訊息")
-        self.assertEqual(self.calls, [False])
+        # 只有公路客運的查詢，不會多呼叫市區公車的 API
+        self.assertEqual(self.calls, [(False, (live.INTERCITY,))])
+
+    def test_city_route_asks_for_city_data_only(self):
+        # 這兩站之間只有市區公車 18路
+        box = self.show("C119軍機公園", "孔子廟", live.make_result(live.KIND_LIVE, [], taiwan_time(MONDAY, 12, 0)))
+        self.wait_for(box, "（TDX）市區公車預估到站")
+        self.assertEqual(self.calls, [(False, (live.CITY,))])
 
     def test_uncovered_route_does_not_load(self):
-        # 這兩站之間只有市區公車 18路，不在即時資料的範圍
-        box = self.show("C119軍機公園", "孔子廟", None)
+        with patch.object(live, "is_covered", lambda sub_route_uid: False):
+            box = self.show("C119軍機公園", "孔子廟", None)
         self.assertIn("尚未納入即時到站的路線", get_text(box))
         time.sleep(0.2)
         self.assertEqual(self.calls, [])
@@ -385,7 +392,7 @@ class ArrivalAlertTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def fake_get(self, use_snapshot=False):
+    def fake_get(self, use_snapshot=False, systems=()):
         self.calls += 1
         return self.answer
 
@@ -450,7 +457,9 @@ class ArrivalAlertTest(unittest.TestCase):
         self.assertIsNone(self.get_notice(box))
 
     def test_uncovered_route_has_no_switch(self):
-        self.assertNotIn("快到站時提醒我", str([getattr(i, "label", "") for i in list_widgets(self.show("C119軍機公園", "孔子廟"))]))
+        with patch.object(live, "is_covered", lambda sub_route_uid: False):
+            widgets = list_widgets(self.show("C119軍機公園", "孔子廟"))
+        self.assertNotIn("快到站時提醒我", str([getattr(item, "label", "") for item in widgets]))
 
     def test_alert_by_stops(self):
         box = self.start("前 3 站")
@@ -631,7 +640,8 @@ class BusLayerTest(unittest.TestCase):
         """畫出地圖頁，回傳畫面。self.calls 記錄取得資料的次數。"""
         self.calls = []
 
-        def fake_get(use_snapshot=False):
+        def fake_get(use_snapshot=False, systems=()):
+            self.assertEqual(systems, (live.INTERCITY, live.CITY))
             self.calls.append(use_snapshot)
             if isinstance(answer, Exception):
                 raise answer

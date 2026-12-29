@@ -1,10 +1,11 @@
-"""查詢 TDX 公路客運的即時資料，管理全站共用的快取與快照模式。
+"""查詢 TDX 公路客運與彰化縣市區公車的即時資料，管理全站共用的快取與快照模式。
 
 App 只能透過以下兩個函式取得即時資料，不要在其他地方呼叫 TDX：
     get_live_data()      預估到站（N1），再用 find_arrivals() 挑出某個出發站的到站時間，
                          或用 find_approaching() 找出每輛車離家鄉站還有幾站
     get_vehicle_data()   車輛位置（A1），再用 find_vehicles() 挑出行駛中的車，
                          或用 find_tracks() 取得每輛車前後幾次的位置，讓光標連續移動
+公路客運與市區公車是不同的 API，用 systems 指定要查哪一種，只查用得到的，節省 TDX 額度。
 這裡沒有背景輪詢：有頁面呼叫這兩個函式，而且快取過期時，才會連網。
 
 環境變數：
@@ -34,6 +35,8 @@ SNAPSHOT_DIR = Path(__file__).resolve().parent / "data" / "snapshot"
 SNAPSHOT_PATH = SNAPSHOT_DIR / "live_n1.json"
 # 車輛位置可以連續錄好幾份，檔名是 live_a1_日期_時間.json，依檔名順序就是時間順序
 VEHICLE_SNAPSHOT_PATTERN = "live_a1_*.json"
+CITY_SNAPSHOT_PATH = SNAPSHOT_DIR / "live_city_n1.json"
+CITY_VEHICLE_SNAPSHOT_PATTERN = "live_city_a1_*.json"
 
 TOKEN_URL = (
     "https://tdx.transportdata.tw/auth/realms/TDXConnect"
@@ -45,8 +48,18 @@ LIVE_URL = (
 VEHICLE_URL = (
     "https://tdx.transportdata.tw/api/basic/v2/Bus/RealTimeByFrequency/InterCity"
 )
+CITY_LIVE_URL = (
+    "https://tdx.transportdata.tw/api/basic/v2/Bus/EstimatedTimeOfArrival/City/ChanghuaCounty"
+)
+CITY_VEHICLE_URL = (
+    "https://tdx.transportdata.tw/api/basic/v2/Bus/RealTimeByFrequency/City/ChanghuaCounty"
+)
 
-# 班表中的全部公路客運路線（tests/test_live.py 會檢查）。市區公車是另一支 API，尚未納入
+# 兩種公車的名稱，會顯示在頁面上
+INTERCITY = "公路客運"
+CITY = "市區公車"
+
+# 班表中的全部公路客運路線（tests/test_live.py 會檢查）
 ROUTE_IDS = [
     "THB1621", "THB1630", "THB1652", "THB1806", "THB1828", "THB1829",
     "THB1830", "THB6290", "THB6673", "THB6700", "THB6701", "THB6702",
@@ -59,11 +72,22 @@ ROUTE_IDS = [
     "THB6925", "THB6927", "THB6928", "THB6933", "THB6934", "THB6936",
 ]
 
+# 班表中的全部市區公車路線（tests/test_live.py 會檢查）
+CITY_ROUTE_IDS = [
+    "CHA0016", "CHA0465", "CHA0466", "CHA0501", "CHA0502", "CHA0625",
+    "CHA0702", "CHA0703", "CHA0704", "CHA0717", "CHA0754", "CHA0778",
+    "CHA0779", "CHA0801", "CHA0957", "CHA0958",
+]
+
+ALL_ROUTE_IDS = {INTERCITY: ROUTE_IDS, CITY: CITY_ROUTE_IDS}
+
 # 只取回頁面用得到的欄位（2026-12-26 實測後刪減）
 LIVE_COLUMNS = (
     "SubRouteUID,StopUID,EstimateTime,StopStatus,SrcTransTime,"
     "PlateNumb,StopSequence,StopCountDown"
 )
+# 市區公車沒有 SrcTransTime，改用系統算出預估時間的時刻 DataTime（2026-12-29 實測）
+CITY_LIVE_COLUMNS = LIVE_COLUMNS.replace("SrcTransTime", "DataTime")
 VEHICLE_COLUMNS = (
     "PlateNumb,SubRouteUID,BusPosition,Speed,Azimuth,DutyStatus,BusStatus,GPSTime"
 )
@@ -170,9 +194,9 @@ def request_token():
         raise LiveError("TDX 登入服務的回應格式不正確") from error
 
 
-def request_rows(token, address, columns):
-    """呼叫一次 TDX，取回 ROUTE_IDS 各路線的資料列。"""
-    conditions = [f"RouteUID eq '{route_id}'" for route_id in ROUTE_IDS]
+def request_rows(token, address, columns, route_ids=ROUTE_IDS):
+    """呼叫一次 TDX，取回指定路線的資料列。"""
+    conditions = [f"RouteUID eq '{route_id}'" for route_id in route_ids]
     params = {
         "$select": columns,
         "$filter": " or ".join(conditions),
@@ -193,13 +217,23 @@ def request_rows(token, address, columns):
 
 
 def request_live_rows(token):
-    """呼叫一次 N1，取回預估到站。"""
+    """呼叫一次 N1，取回公路客運的預估到站。"""
     return request_rows(token, LIVE_URL, LIVE_COLUMNS)
 
 
 def request_vehicle_rows(token):
-    """呼叫一次 A1，取回車輛位置。"""
+    """呼叫一次 A1，取回公路客運的車輛位置。"""
     return request_rows(token, VEHICLE_URL, VEHICLE_COLUMNS)
+
+
+def request_city_live_rows(token):
+    """呼叫一次 N1，取回市區公車的預估到站。"""
+    return request_rows(token, CITY_LIVE_URL, CITY_LIVE_COLUMNS, CITY_ROUTE_IDS)
+
+
+def request_city_vehicle_rows(token):
+    """呼叫一次 A1，取回市區公車的車輛位置。"""
+    return request_rows(token, CITY_VEHICLE_URL, VEHICLE_COLUMNS, CITY_ROUTE_IDS)
 
 
 def make_result(kind, rows, fetched_at, message="", frames=None):
@@ -233,9 +267,9 @@ def load_snapshot(path):
     return make_result(KIND_SNAPSHOT, rows, fetched_at)
 
 
-def load_vehicle_snapshot(folder):
+def load_vehicle_snapshot(folder, pattern=VEHICLE_SNAPSHOT_PATTERN):
     """讀取資料夾中連續錄製的車輛位置，合成一份快照。讀不到的檔案直接略過。"""
-    results = [load_snapshot(path) for path in sorted(folder.glob(VEHICLE_SNAPSHOT_PATTERN))]
+    results = [load_snapshot(path) for path in sorted(folder.glob(pattern))]
     frames = [frame for result in results for frame in result["frames"]]
     if not frames:
         message = "快照檔無法讀取" if results else "沒有快照檔"
@@ -244,10 +278,34 @@ def load_vehicle_snapshot(folder):
     return make_result(KIND_SNAPSHOT, last["rows"], last["fetched_at"], frames=frames)
 
 
+class TokenStore:
+    """保管登入 TDX 得到的 token。各種即時資料共用一個，不必各自登入。"""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.token = None
+        self.expires = 0
+
+    def get(self):
+        """token 還有效就重用，快到期才重新登入。"""
+        with self.lock:
+            if self.token is None or self.clock() >= self.expires:
+                token, seconds = request_token()
+                self.token = token
+                self.expires = self.clock() + seconds - TOKEN_MARGIN_SECONDS
+            return self.token
+
+    def clear(self):
+        """token 失效時呼叫，下次會重新登入。"""
+        with self.lock:
+            self.token = None
+
+
 class LiveCache:
     """全站共用的即時資料快取。整個 App 每種資料只建立一個。"""
 
-    def __init__(self, snapshot, clock=time.monotonic, request=request_live_rows):
+    def __init__(self, snapshot, clock=time.monotonic, request=request_live_rows, tokens=None):
         self.snapshot = snapshot
         # 快取過期時，用這個函式向 TDX 取得資料
         self.request = request
@@ -255,8 +313,7 @@ class LiveCache:
         self.clock = clock
         # 同一時間只讓一個人查詢，其他人等他查完後直接用快取
         self.lock = threading.Lock()
-        self.token = None
-        self.token_expires = 0
+        self.tokens = tokens or TokenStore(clock)
         self.last_success = None
         self.error_message = ""
         # 到這個時間之前都不再呼叫 TDX
@@ -272,10 +329,10 @@ class LiveCache:
     def refresh(self):
         """呼叫 TDX 一次，並記下結果與下次可以呼叫的時間。"""
         try:
-            rows = self.request(self.get_token())
+            rows = self.request(self.tokens.get())
         except LiveError as error:
             if error.status == 401:
-                self.token = None  # token 失效，下次重新登入
+                self.tokens.clear()
             self.error_message = str(error)
             self.next_call = self.clock() + RETRY_SECONDS
             return
@@ -285,14 +342,6 @@ class LiveCache:
         self.last_success = make_result(KIND_LIVE, rows, fetched_at, frames=frames[-HISTORY_SIZE:])
         self.error_message = ""
         self.next_call = self.clock() + CACHE_SECONDS
-
-    def get_token(self):
-        """token 還有效就重用，快到期才重新登入。"""
-        if self.token is None or self.clock() >= self.token_expires:
-            token, seconds = request_token()
-            self.token = token
-            self.token_expires = self.clock() + seconds - TOKEN_MARGIN_SECONDS
-        return self.token
 
     def choose_result(self):
         """依序選擇：即時資料、最近一次成功的資料、快照。"""
@@ -308,10 +357,15 @@ class LiveCache:
 
 
 # 伺服器啟動時建立一次，所有使用者共用；這時只讀快照檔，不會連網
+_tokens = TokenStore()
 _snapshot = load_snapshot(SNAPSHOT_PATH)
-_cache = LiveCache(_snapshot)
+_cache = LiveCache(_snapshot, tokens=_tokens)
 _vehicle_snapshot = load_vehicle_snapshot(SNAPSHOT_DIR)
-_vehicle_cache = LiveCache(_vehicle_snapshot, request=request_vehicle_rows)
+_vehicle_cache = LiveCache(_vehicle_snapshot, request=request_vehicle_rows, tokens=_tokens)
+_city_snapshot = load_snapshot(CITY_SNAPSHOT_PATH)
+_city_cache = LiveCache(_city_snapshot, request=request_city_live_rows, tokens=_tokens)
+_city_vehicle_snapshot = load_vehicle_snapshot(SNAPSHOT_DIR, CITY_VEHICLE_SNAPSHOT_PATTERN)
+_city_vehicle_cache = LiveCache(_city_vehicle_snapshot, request=request_city_vehicle_rows, tokens=_tokens)
 
 
 def is_live_enabled():
@@ -319,11 +373,67 @@ def is_live_enabled():
     return os.environ.get("LIVE_MODE", "").strip().lower() == "live"
 
 
-def get_live_data(use_snapshot=False):
+def is_current(result):
+    """是不是現在的資料，也就是即時或最近一次成功的資料。"""
+    return result["kind"] in (KIND_LIVE, KIND_LAST_SUCCESS)
+
+
+def choose_usable(results):
+    """挑出可以放在一起的結果。快照不和現在的資料混用，太舊的也不和新的混用。"""
+    current = {system: result for system, result in results.items() if is_current(result)}
+    if not current:
+        return {system: result for system, result in results.items() if result["kind"] == KIND_SNAPSHOT}
+    newest = max(result["fetched_at"] for result in current.values())
+    return {
+        system: result for system, result in current.items()
+        if newest - result["fetched_at"] <= MAX_POSITION_AGE
+    }
+
+
+def combine_frames(results):
+    """把各種公車最近幾次的結果合起來，從最新的一次開始往前配對。"""
+    count = max(len(result["frames"]) for result in results)
+    frames = []
+    for index in range(count, 0, -1):
+        group = [result["frames"][-index] for result in results if len(result["frames"]) >= index]
+        frames.append({
+            "rows": [row for frame in group for row in frame["rows"]],
+            "fetched_at": max(frame["fetched_at"] for frame in group),
+        })
+    return frames
+
+
+def combine_results(results):
+    """合併公路客運與市區公車的結果。results 是公車種類對應到各自的結果。
+
+    資料種類與時間都採保守的寫法：有一種不是即時，就不寫即時；時間寫比較舊的。
+    沒有用上的那一種，會在 message 說明。
+    """
+    if len(results) == 1:
+        return next(iter(results.values()))
+    usable = choose_usable(results)
+    notes = []
+    for system, result in results.items():
+        reason = result["message"] or ("" if system in usable else "目前沒有可用的資料")
+        if reason:
+            notes.append(f"{system}：{reason}")
+    message = "；".join(notes)
+    if not usable:
+        return make_result(KIND_NONE, [], None, message)
+    chosen = list(usable.values())
+    kinds = {result["kind"] for result in chosen}
+    kind = KIND_LAST_SUCCESS if KIND_LAST_SUCCESS in kinds else chosen[0]["kind"]
+    rows = [row for result in chosen for row in result["rows"]]
+    fetched_at = min(result["fetched_at"] for result in chosen)
+    return make_result(kind, rows, fetched_at, message, combine_frames(chosen))
+
+
+def get_live_data(use_snapshot=False, systems=(INTERCITY,)):
     """取得即時資料或快照，給頁面使用。
 
     use_snapshot 是頁面上的開關，設為 True 時一定讀快照。
     環境變數沒有允許時，頁面也不能切換成即時資料。
+    systems 是要查的公車種類，用 list_systems() 取得；沒有列出的不會呼叫 TDX。
 
     回傳 dict：
         kind          資料種類（KIND_LIVE 等四種），要顯示在頁面上
@@ -335,32 +445,50 @@ def get_live_data(use_snapshot=False):
     kind 是 KIND_NONE 時，頁面只顯示班表。連線時可能要等幾秒。
     """
     if use_snapshot or not is_live_enabled():
-        return dict(_snapshot)
-    return _cache.get()
+        results = {INTERCITY: _snapshot, CITY: _city_snapshot}
+        return dict(combine_results({system: results[system] for system in systems}))
+    caches = {INTERCITY: _cache, CITY: _city_cache}
+    return combine_results({system: caches[system].get() for system in systems})
 
 
-def get_vehicle_data(use_snapshot=False):
+def get_vehicle_data(use_snapshot=False, systems=(INTERCITY,)):
     """取得車輛位置或快照，給地圖使用。參數與回傳格式和 get_live_data() 相同。"""
     if use_snapshot or not is_live_enabled():
-        return dict(_vehicle_snapshot)
-    return _vehicle_cache.get()
+        results = {INTERCITY: _vehicle_snapshot, CITY: _city_vehicle_snapshot}
+        return dict(combine_results({system: results[system] for system in systems}))
+    caches = {INTERCITY: _vehicle_cache, CITY: _city_vehicle_cache}
+    return combine_results({system: caches[system].get() for system in systems})
+
+
+def find_system(sub_route_uid):
+    """這條路線屬於哪一種公車，不在查詢範圍內時回傳 None。例如 THB6738A1 屬於 THB6738。"""
+    for system, route_ids in ALL_ROUTE_IDS.items():
+        if any(sub_route_uid.startswith(route_id) for route_id in route_ids):
+            return system
+    return None
 
 
 def is_covered(sub_route_uid):
-    """這條路線是否在即時資料的查詢範圍內。例如 THB6738A1 屬於 THB6738。"""
-    return any(sub_route_uid.startswith(route_id) for route_id in ROUTE_IDS)
+    """這條路線是否在即時資料的查詢範圍內。"""
+    return find_system(sub_route_uid) is not None
+
+
+def list_systems(routes):
+    """列出這些路線用到哪幾種公車。routes 的每一項都要有 sub_route_uid。"""
+    used = {find_system(route["sub_route_uid"]) for route in routes}
+    return tuple(system for system in ALL_ROUTE_IDS if system in used)
 
 
 def get_arrival_time(row):
     """算出預估到站的時刻，沒有預估時回傳 None。
 
-    EstimateTime 是從業者送出資料（SrcTransTime）起算的秒數。
+    EstimateTime 是從業者送出資料起算的秒數：公路客運是 SrcTransTime，市區公車是 DataTime。
     換成時刻後，就不必再扣掉資料在路上花的時間。
     """
     if row.get("EstimateTime") is None:
         return None
     try:
-        sent_at = datetime.fromisoformat(row["SrcTransTime"])
+        sent_at = datetime.fromisoformat(row.get("SrcTransTime") or row["DataTime"])
         return sent_at + timedelta(seconds=row["EstimateTime"])
     except (KeyError, TypeError, ValueError):
         return None

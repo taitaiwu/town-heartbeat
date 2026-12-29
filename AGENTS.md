@@ -16,11 +16,11 @@
 - `components/line_share.vue`：初始化 LIFF，預覽訊息並由使用者選擇聊天室傳給家人；LIFF 分享不可用時改用 LINE 分享連結
 - `assets/custom.js`：避免在 LINE 裡斷線的修正，檔名與位置不能改
 - `timetable.py`：讀取班表與空間分析結果、計算下一班車與末班車
-- `live.py`：查詢 TDX 即時到站（N1）與車輛位置（A1），管理共用快取與快照模式；頁面只透過 `get_live_data()` 與 `get_vehicle_data()` 取得資料
+- `live.py`：查詢 TDX 公路客運與市區公車的即時到站（N1）與車輛位置（A1），管理共用快取與快照模式；頁面只透過 `get_live_data()` 與 `get_vehicle_data()` 取得資料
 - `src/`：手動執行的資料處理程式（下載與整理班表、空間分析、實測即時 API），App 不會用到
 - `tests/`：自動測試，執行 `py -3.13 -m unittest discover -s tests -v`
 - `data/timetable/`：整理好的班表 Parquet 檔
-- `data/snapshot/`：即時資料的快照，`live_n1.json` 是到站；`live_a1_日期_時間.json` 是連續錄製的車輛位置，可以有好幾份，App 會依序播放
+- `data/snapshot/`：即時資料的快照，`live_n1.json` 是到站；`live_a1_日期_時間.json` 是連續錄製的車輛位置，可以有好幾份，App 會依序播放；檔名有 `city` 的是市區公車
 - `data/spatial/`：鄉鎮界與空間分析結果；更新班表後要重跑 `src/build_spatial.py`
 - `data/profile/`：鄉鎮病歷的人口、學校、診所與消防分隊；由 `src/download_profile.py` 下載、`src/build_profile.py` 整理
 - `data/raw/`：TDX 原始回應與圖資，只留在本機，不進 git
@@ -39,7 +39,7 @@
 1. **金鑰只從環境變數讀取**（`TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`），不得寫進程式碼、README、測試檔或 commit。
 2. **班表只讀檔案，即時資料只能經由全站共用的快取呼叫 TDX。**
    - 班表：App 只讀 `data/timetable/`。用手動執行的程式下載一次後存檔；執行前先說明預計呼叫次數並取得我的同意。
-   - 即時資料：只能由 `live.py` 呼叫，所有使用者共用同一份 TTL 快取（至少 60 秒）。到站與車輛位置各有一份快取，分開計算次數。只有使用者開著頁面、而且快取過期時才呼叫。
+   - 即時資料：只能由 `live.py` 呼叫，所有使用者共用同一份 TTL 快取（至少 60 秒）。公路客運與市區公車的到站、車輛位置各有一份快取，分開計算次數；頁面只查用得到的那幾種。只有使用者開著頁面、而且快取過期時才呼叫。
    - 開發模式：本機預設讀 `data/snapshot/` 的快照。環境變數 `LIVE_MODE=live` 時才會呼叫 TDX，沒有設定或其他值都只讀快照；只在 Render 設定，不要改成預設連網。開發或測試時要真的呼叫 TDX，先說明次數並取得我的同意。
    - 快照模式：可手動切換。API 失敗時，依序改用最近一次成功的資料、快照、班表。
 3. **不要寫背景輪詢**（伺服器啟動就開始、沒人看也在跑的 `while True`、`threading.Timer`、排程）。畫面上的倒數與即時資料更新只能跟著使用者的頁面走，頁面關閉就停止；倒數不重新下載資料。

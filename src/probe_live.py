@@ -1,4 +1,4 @@
-"""實測 TDX 公路客運的預估到站（N1）與車輛位置（A1），記錄筆數、傳輸量與欄位內容。
+"""實測 TDX 公路客運與彰化縣市區公車的預估到站（N1）與車輛位置（A1），記錄筆數、傳輸量與欄位內容。
 
 這支程式只能手動執行，App 不會用到它。每次執行前要先取得使用者同意。
 
@@ -7,6 +7,8 @@
     python src/probe_live.py run 2          呼叫 TDX 2 次，中間間隔 65 秒
     python src/probe_live.py run 1          呼叫 TDX 1 次（備用）
     python src/probe_live.py run 2 a1       改查車輛位置，次數可以是 1 到 10（錄製連續移動的快照用）
+    python src/probe_live.py run 1 city_n1  改查市區公車的預估到站，次數可以是 1 到 2
+    python src/probe_live.py run 1 city_a1  改查市區公車的車輛位置，次數可以是 1 到 10
     python src/probe_live.py show 檔案...   重新整理已存的檔案，不連網
 
 每次呼叫的原始回應會先存到 data/raw/，檔名含時間，不會覆蓋舊檔。
@@ -35,6 +37,8 @@ from download_timetable import (
 
 LIVE_PATH = "EstimatedTimeOfArrival/InterCity"
 VEHICLE_PATH = "RealTimeByFrequency/InterCity"
+CITY_LIVE_PATH = "EstimatedTimeOfArrival/City/ChanghuaCounty"
+CITY_VEHICLE_PATH = "RealTimeByFrequency/City/ChanghuaCounty"
 
 # 欄位名稱依 TDX 公車 API 規格檔（2026-12-26 查閱）
 LIVE_COLUMNS = (
@@ -49,20 +53,29 @@ VEHICLE_COLUMNS = (
     "DutyStatus,BusStatus,GPSTime,SrcTransTime,UpdateTime"
 )
 
+# 市區公車沒有 SrcTransTime，改提供 SrcUpdateTime（依規格檔，2026-12-29 查閱）
+CITY_LIVE_COLUMNS = LIVE_COLUMNS.replace("SrcTransTime", "SrcUpdateTime")
+CITY_VEHICLE_COLUMNS = VEHICLE_COLUMNS.replace("SrcTransTime", "SrcUpdateTime")
+
 # 每種資料的路徑、欄位與存檔名稱
 DATASETS = {
     "n1": (LIVE_PATH, LIVE_COLUMNS, "live_n1"),
     "a1": (VEHICLE_PATH, VEHICLE_COLUMNS, "live_a1"),
+    "city_n1": (CITY_LIVE_PATH, CITY_LIVE_COLUMNS, "live_city_n1"),
+    "city_a1": (CITY_VEHICLE_PATH, CITY_VEHICLE_COLUMNS, "live_city_a1"),
 }
 
 # 每種資料一次最多呼叫幾次，避免打錯數字用掉太多額度
-MAX_COUNTS = {"n1": 2, "a1": 10}
+MAX_COUNTS = {"n1": 2, "a1": 10, "city_n1": 2, "city_a1": 10}
 
 # 比預定的 60 秒快取稍長，用來觀察資料多久更新一次
 SECONDS_BETWEEN_PROBES = 65
 
-# 只查班表中的公路客運，與 live.py 的 ROUTE_IDS 相同；市區公車是另一支 API
+# 只查班表中的路線。公路客運與市區公車是不同的 API，代碼開頭與站序檔也不同
 ROUTE_CONDITION = "trip_id LIKE 'THB%'"
+CITY_ROUTE_CONDITION = "trip_id LIKE 'CHA%'"
+STOPS_FILE = "intercity_stops_county.json"
+CITY_STOPS_FILE = "city_stops.json"
 
 STATUS_NAMES = {
     0: "正常",
@@ -83,17 +96,24 @@ def run_timetable_query(sql):
     return connection.execute(sql).fetchall()
 
 
-def get_route_ids():
+def is_city(dataset):
+    """這種資料是不是市區公車。"""
+    return dataset.startswith("city_")
+
+
+def get_route_ids(dataset="n1"):
     """從班表取出路線名稱，再到站序檔查出路線代碼。"""
+    condition = CITY_ROUTE_CONDITION if is_city(dataset) else ROUTE_CONDITION
+    file_name = CITY_STOPS_FILE if is_city(dataset) else STOPS_FILE
     names = {
         row[0]
         for row in run_timetable_query(
-            f"SELECT DISTINCT route_name FROM stop_times WHERE {ROUTE_CONDITION}"
+            f"SELECT DISTINCT route_name FROM stop_times WHERE {condition}"
         )
     }
-    path = RAW_DIR / "intercity_stops_county.json"
+    path = RAW_DIR / file_name
     if not path.exists():
-        raise DownloadError("找不到 data/raw/intercity_stops_county.json")
+        raise DownloadError(f"找不到 data/raw/{file_name}")
     rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
     routes = {
         row["RouteUID"]: row["RouteName"]["Zh_tw"]
@@ -149,11 +169,11 @@ def print_routes(rows, route_ids):
         print(f"  {route_id}：{len(route_rows)} 筆　{'、'.join(parts) or '無資料'}")
 
 
-def print_stop_match(rows):
-    """檢查各鄉鎮市的公路客運站牌有多少出現在即時資料中。"""
+def print_stop_match(rows, condition=ROUTE_CONDITION):
+    """檢查各鄉鎮市的站牌有多少出現在即時資料中。condition 決定查公路客運或市區公車。"""
     stops = run_timetable_query(
         "SELECT DISTINCT town, stop_uid FROM stop_times "
-        f"WHERE {ROUTE_CONDITION} AND town IS NOT NULL"
+        f"WHERE {condition} AND town IS NOT NULL"
     )
     live_stops = {row.get("StopUID") for row in rows}
     total = Counter(town for town, _ in stops)
@@ -184,6 +204,14 @@ def print_vehicles(rows, requested_at):
         )
 
 
+def get_dataset(source):
+    """從存檔中的來源找出是哪一種資料。"""
+    for dataset, (path, _, _) in DATASETS.items():
+        if source.endswith(path):
+            return dataset
+    raise DownloadError(f"不認得的資料來源：{source}")
+
+
 def print_summary(path):
     """整理一個已存的檔案。"""
     content = json.loads(path.read_text(encoding="utf-8"))
@@ -199,13 +227,15 @@ def print_summary(path):
     times = [row["UpdateTime"] for row in rows if row.get("UpdateTime")]
     if times:
         print(f"UpdateTime：{min(times)} 至 {max(times)}")
-    if content["source"].endswith(VEHICLE_PATH):
+    dataset = get_dataset(content["source"])
+    columns = DATASETS[dataset][1]
+    if dataset.endswith("a1"):
         print_vehicles(rows, datetime.fromisoformat(content["requested_at"]))
-        print_columns(rows, VEHICLE_COLUMNS)
+        print_columns(rows, columns)
         return
-    print_routes(rows, get_route_ids())
-    print_stop_match(rows)
-    print_columns(rows)
+    print_routes(rows, get_route_ids(dataset))
+    print_stop_match(rows, CITY_ROUTE_CONDITION if is_city(dataset) else ROUTE_CONDITION)
+    print_columns(rows, columns)
 
 
 def index_rows(path):
@@ -245,7 +275,7 @@ def show_files(paths):
     for path in paths:
         print_summary(path)
     if len(paths) == 2:
-        if all(path.name.startswith("live_a1") for path in paths):
+        if all(path.name.startswith(("live_a1", "live_city_a1")) for path in paths):
             print_moves(paths[0], paths[1])
         else:
             print_changes(paths[0], paths[1])
@@ -254,7 +284,7 @@ def show_files(paths):
 def probe(count, dataset="n1"):
     """依序呼叫 TDX，每次都先存檔，全部完成後才整理。"""
     api_path, columns, _ = DATASETS[dataset]
-    row_filter = build_filter(get_route_ids())
+    row_filter = build_filter(get_route_ids(dataset))
     load_env_file()
     token = get_token()
     paths = []
@@ -289,8 +319,9 @@ def read_run_arguments(arguments):
 def show_plan():
     """顯示用法與要查詢的路線，不連網。"""
     print(__doc__)
-    route_ids = get_route_ids()
-    print(f"要查詢的路線共 {len(route_ids)} 條：{'、'.join(route_ids)}")
+    for title, dataset in (("公路客運", "n1"), ("市區公車", "city_n1")):
+        route_ids = get_route_ids(dataset)
+        print(f"{title}要查詢的路線共 {len(route_ids)} 條：{'、'.join(route_ids)}")
 
 
 def main():
