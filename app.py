@@ -7,6 +7,7 @@
 「鄉鎮心跳」（F-05、F-11）：比較各鄉鎮市今天的班次，每一班車畫成一次心跳。
 「鄉鎮病歷」（F-07）：把一個鄉鎮市的人口、學校、班次與夜間服務放在同一頁，可和另一個鄉鎮市對照。
 「服務範圍地圖」（F-10、F-12）：比較全天與入夜後，有多少土地在公車站牌附近，也可以顯示行駛中的公車。
+「資料來源」（F-20）：集中列出各項資料的來源、時間與授權，從每頁最下方的按鈕進入。
 末班車與倒數都依班表計算。即時資料只透過 live.py 取得，這裡不直接呼叫 TDX。
 
 執行方式（Windows）：py -3.13 -m solara run app.py --no-open
@@ -41,6 +42,8 @@ VIEW_HOME = "今晚回家"
 VIEW_HEART = "鄉鎮心跳"
 VIEW_PROFILE = "鄉鎮病歷"
 VIEW_MAP = "服務範圍地圖"
+# 不放在上方選單，從每頁最下方的按鈕進入
+VIEW_SOURCES = "資料來源"
 
 # 頁面的外觀：灰底、白色卡片，標題列用深藍色配琥珀色。
 # 選擇器前面加上 .page，才能蓋過 Vuetify 的預設樣式
@@ -160,8 +163,10 @@ MAX_STOP_ROUTES = 2
 CITY_LIVE_URL = "https://chbus.chcg.gov.tw/driving-map"
 LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&lan=C"
 
+# 最重要的一條限制，直接顯示；其他的放在可收合的「使用限制」
+HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。"
+
 LIMITS = """
-- **末班車與倒數依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。
 - **即時到站涵蓋班表中的 54 條公路客運與 16 條市區公車。** 沒有資料不代表沒有車。
 - **推估時刻可能不準。** 業者通常只公告起站的發車時刻，中途各站是推估值，請提早到站等車。
 - **部分班次缺少時刻。** TDX 有些班次只給前幾站的時刻，查到相關路線時會顯示提醒。
@@ -246,7 +251,7 @@ DEFAULT_COMPARE_TOWN = "員林市"
 NO_COMPARE = "不對照"
 
 # 只有查到資料的鄉鎮才寫派出所，其他鄉鎮不顯示，也不能寫成「夜間有駐警」。
-# 新聞連結寫在下面的 PROFILE_SOURCES
+# 新聞連結寫在下面的 SOURCES
 POLICE_NOTES = {
     "大城鄉": "西港派出所",
     "芳苑鄉": "路上派出所",
@@ -269,17 +274,37 @@ PROFILE_LIMITS = """
 - **班次尚未納入幸福巴士。**
 """
 
-PROFILE_SOURCES = """
-- 人口與年齡：[內政部戶政司](https://data.gov.tw/dataset/77132)，2025 年 12 月底，增減與 2020 年 12 月底相比
-- 出生與死亡：[內政部戶政司](https://data.gov.tw/dataset/77140)，2025 年 2 月至 2026 年 1 月
-- 國小：[教育部統計處](https://data.gov.tw/dataset/6240)，114 學年，增減與 109 學年相比
-- 診所：[衛生福利部中央健康保險署](https://data.gov.tw/dataset/39283)，{clinic_date} 下載
-- 派出所：[聯合報，2026-07-31](https://udn.com/news/story/7320/9663056)，只查到大城、芳苑、竹塘的情形
-- 消防分隊：[彰化縣消防局](https://data.gov.tw/dataset/174692)，2026-12-27 核對
-- 班次與服務範圍：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表，班表日期 {data_date}，依班表計算，不是即時資料；鄉鎮市區界線來自內政部國土測繪中心，面積來自彰化縣政府主計處
+# 「資料來源」頁的內容，每個標題一張卡片。更新資料後，日期也要跟著改
+SOURCES = {
+    "公車": """
+- **班表、路線與站牌：** [交通部運輸資料流通服務平臺（TDX）](https://tdx.transportdata.tw/)公路客運與市區公車班表，資料日期 {data_date}。末班車、班次與服務範圍都依班表計算，不是即時資料
+- **即時到站：** 交通部運輸資料流通服務平臺（TDX）預估到站（N1），頁面會顯示取得時間
+- **公車位置：** 交通部運輸資料流通服務平臺（TDX）動態定時資料（A1），頁面會顯示取得時間
+- **快照：** 先前從 TDX 錄下的到站與公車位置，頁面會標示「快照」與錄製時間，不是現在的情形
+- **業者電話：** 各業者官網與[彰化縣公車動態資訊網](https://chbus.chcg.gov.tw/)，2026-12-25 至 12-26 查詢
+""",
+    "地圖": """
+- **鄉鎮市區界線：** [內政部國土測繪中心](https://data.gov.tw/dataset/7441)，版本 1140318
+- **街道底圖：** [內政部國土測繪中心](https://maps.nlsc.gov.tw/)臺灣通用電子地圖，使用時線上載入
+- **鄉鎮市面積：** 彰化縣政府主計處，2025 年 12 月
+""",
+    "人口、學校與夜間服務": """
+- **人口與年齡：** [內政部戶政司](https://data.gov.tw/dataset/77132)，2025 年 12 月底，增減與 2020 年 12 月底相比
+- **「鄉鎮心跳」的人口：** 彰化縣政府主計處人口速報，2025 年 12 月底
+- **出生與死亡：** [內政部戶政司](https://data.gov.tw/dataset/77140)，2025 年 2 月至 2026 年 1 月
+- **國小：** [教育部統計處](https://data.gov.tw/dataset/6240)，114 學年，增減與 109 學年相比
+- **診所：** [衛生福利部中央健康保險署](https://data.gov.tw/dataset/39283)，{clinic_date} 下載
+- **派出所：** [聯合報，2026-07-31](https://udn.com/news/story/7320/9663056)，只查到大城、芳苑、竹塘的情形
+- **消防分隊：** [彰化縣消防局](https://data.gov.tw/dataset/174692)，2026-12-27 核對
+""",
+    "授權": """
+- **TDX：** 依[資料授權條款](https://tdx.transportdata.tw/term)使用
+- **國土測繪中心界線、戶政司、教育部、健保署、消防局與彰化縣政府主計處：** 依[政府資料開放授權條款第 1 版](https://data.gov.tw/license)使用
+- **街道底圖：** 依[國土測繪圖資服務雲服務使用條款](https://maps.nlsc.gov.tw/pro/use_clause.jsp)使用
 
-戶政司、教育部、健保署與消防局的資料依[政府資料開放授權條款第 1 版](https://data.gov.tw/license)使用，由本專題整理計算。
-"""
+班次、服務範圍、比例與名次由本專題整理計算，不是各機關發布的數字。
+""",
+}
 
 # 各鄉鎮市的人口、學校、診所與消防分隊，伺服器啟動時讀一次
 PROFILES = {row["town"]: row for row in timetable.list_town_profiles()}
@@ -555,6 +580,13 @@ def format_arrival(item, now, is_snapshot):
     if minutes < 1:
         return f"{prefix}即將到站（約 {clock}）"
     return f"{prefix}約 {minutes} 分鐘後到站（約 {clock}）"
+
+
+@solara.component
+def Limits(title, text):
+    """可收合的使用限制，一開始是收起來的。"""
+    with solara.Details(title):
+        solara.Markdown(text)
 
 
 @solara.component
@@ -980,8 +1012,7 @@ def AlertPanel(home, ranges, use_snapshot):
     ).key("notice")
     if usable:
         solara.Text(
-            f"資料種類：{data['kind']}｜資料時間：{data['fetched_at']:%Y-%m-%d %H:%M}｜"
-            f"來源：交通部運輸資料流通服務平臺（TDX）{'與'.join(systems)}預估到站",
+            f"資料種類：{data['kind']}｜資料時間：{data['fetched_at']:%Y-%m-%d %H:%M}｜來源：TDX",
             classes=["note"],
         )
     solara.Text("資料約每分鐘更新一次，提醒可能會晚一點，建議提早幾站。給家人的訊息要由您按下傳送。", classes=["note"])
@@ -1274,7 +1305,7 @@ def BusPanel(data, error, shown_count, total_count, is_moving):
                 f"畫面比實際慢約 {BUS_DELAY_SECONDS} 秒，剛打開時可能要等 1–2 分鐘，車子才會開始移動。"
             )
     solara.Text("箭頭是行駛方向，圓點是停著或方向不明的車。點選可以看路線與回報時間。")
-    solara.Text("來源：交通部運輸資料流通服務平臺（TDX）動態定時資料，涵蓋班表中的 54 條公路客運與 16 條市區公車")
+    solara.Text("來源：TDX 動態定時資料")
 
 
 @solara.component
@@ -1353,12 +1384,10 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
             solara.Markdown(f"**{day_type}服務範圍占各鄉鎮市面積的比例**（入夜後比例低的排前面）\n\n" + make_area_table(rows))
     with solara.Column(classes=["card"]):
         solara.Text(
-            f"服務範圍依班表計算，不是即時資料｜班表日期：{rows[0]['data_date']}｜"
-            "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、內政部鄉鎮市區界線（1140318）、"
-            "彰化縣政府主計處面積（2025 年 12 月）、公車地圖的底圖為內政部國土測繪中心臺灣通用電子地圖",
+            f"服務範圍依班表計算，不是即時資料｜TDX｜班表日期：{rows[0]['data_date']}",
             classes=["note"],
         )
-        solara.Markdown("### 地圖使用限制\n" + MAP_LIMITS)
+        Limits("地圖使用限制", MAP_LIMITS)
 
 
 def make_heartbeat_line(minutes):
@@ -1621,12 +1650,10 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
 
     with solara.Column(classes=["card"]):
         solara.Text(
-            f"依班表計算，不是即時資料｜班表日期：{data_date}｜"
-            "來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表、"
-            "彰化縣政府主計處人口（2025 年 12 月底）",
+            f"依班表計算，不是即時資料｜TDX｜班表日期：{data_date}｜人口為 2025 年 12 月底",
             classes=["note"],
         )
-        solara.Markdown("### 心跳圖使用限制\n" + HEART_LIMITS)
+        Limits("心跳圖使用限制", HEART_LIMITS)
 
 
 def get_town_values(today):
@@ -1865,8 +1892,11 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
                     ProfileTable(BASIC_ROWS, values, town, compare)
 
     with solara.Column(classes=["card"]):
-        solara.Markdown("### 資料來源與時間\n" + PROFILE_SOURCES.format(clinic_date=row["clinic_date"], data_date=data_date))
-        solara.Markdown("### 鄉鎮病歷使用限制\n" + PROFILE_LIMITS)
+        solara.Text(
+            f"各機關公開資料｜人口為 2025 年 12 月底、學校為 114 學年、診所為 {row['clinic_date']} 下載",
+            classes=["note"],
+        )
+        Limits("鄉鎮病歷使用限制", PROFILE_LIMITS)
 
 
 @solara.component
@@ -1878,9 +1908,23 @@ def DataSource(data_date, expired):
             "以下時刻僅供參考，請向業者確認。"
         )
     solara.Text(
-        f"依班表計算｜來源：交通部運輸資料流通服務平臺（TDX）公路客運與市區公車班表｜資料日期：{data_date}",
+        f"依班表計算｜交通部運輸資料流通服務平臺（TDX）｜資料日期：{data_date}",
         classes=["hero-note"],
     )
+
+
+@solara.component
+def SourcePage(data_date, back_to, on_back):
+    """資料來源：各項資料的來源、時間與授權。back_to 是進來之前的頁面。"""
+    # 各鄉鎮市的診所資料是同一天下載的，取第一筆的日期
+    clinic_date = next(iter(PROFILES.values()))["clinic_date"]
+    with solara.Row(classes=["clear"]):
+        solara.Button(f"回到「{back_to}」", classes=["main-button"], on_click=on_back)
+    with solara.Div(classes=["sections"]):
+        for title, text in SOURCES.items():
+            with solara.Column(classes=["card"]):
+                solara.Text(title, classes=["card-title"])
+                solara.Markdown(text.format(data_date=data_date, clinic_date=clinic_date))
 
 
 @solara.component
@@ -1889,6 +1933,8 @@ def Page():
     home, set_home = solara.use_state(None)
     origin, set_origin = solara.use_state(None)
     view, set_view = solara.use_state(VIEW_HOME)
+    # 進入「資料來源」之前的頁面，按「回到」時使用
+    last_view, set_last_view = solara.use_state(VIEW_HOME)
     use_snapshot, set_use_snapshot = solara.use_state(False)
     # 一打開網頁就取得寬度，切換到地圖時才能直接用正確的高度畫，不必重畫
     screen_width, set_screen_width = solara.use_state(0)
@@ -1906,6 +1952,10 @@ def Page():
     def choose_home(value):
         set_home(value)
         set_origin(None)
+
+    def open_sources():
+        set_last_view(view)
+        set_view(VIEW_SOURCES)
 
     def find_bus(value):
         choose_town(value)
@@ -1934,6 +1984,8 @@ def Page():
                 TownHeartbeats(now, data_date, expired, on_refresh=refresh)
             elif view == VIEW_PROFILE:
                 TownProfile(now, data_date, expired, town, on_find_bus=find_bus, on_refresh=refresh)
+            elif view == VIEW_SOURCES:
+                SourcePage(data_date, last_view, on_back=lambda: set_view(last_view))
             else:
                 # 手機上由上往下是選單、結果、使用限制；電腦上結果在右邊
                 with solara.Div(classes=["two-columns", "home-layout"]):
@@ -1961,6 +2013,10 @@ def Page():
                         else:
                             solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
                     with solara.Column(classes=["card", "area-details"]):
-                        solara.Markdown("### 使用限制\n" + LIMITS)
+                        solara.Markdown(HOME_NOTICE)
+                        Limits("其他使用限制", LIMITS)
+            if view != VIEW_SOURCES:
+                with solara.Row(justify="center", classes=["clear"]):
+                    solara.Button("資料來源與授權", text=True, on_click=open_sources)
             # 一開啟頁面就先準備 LIFF，要傳送時才不必等
             LineShare(liff_ids=LIFF_IDS, text="")
