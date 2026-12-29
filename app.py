@@ -640,7 +640,21 @@ def LiveSection(routes, now, use_snapshot, on_use_snapshot):
         else:
             LivePanel(data, routes, now)
         if live.is_live_enabled():
-            solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
+            SnapshotChoice(use_snapshot, on_use_snapshot)
+
+
+@solara.component
+def SnapshotChoice(use_snapshot, on_use_snapshot):
+    """改看快照的開關。打開後可選有班次或沒有班次，一開始是有班次。"""
+    solara.Switch(
+        label="改看快照（展示用）", value=bool(use_snapshot),
+        on_value=lambda value: on_use_snapshot(live.SNAPSHOT_RUNNING if value else False),
+    )
+    if use_snapshot:
+        solara.ToggleButtonsSingle(
+            value=use_snapshot, values=[live.SNAPSHOT_RUNNING, live.SNAPSHOT_ENDED], on_value=on_use_snapshot,
+        )
+        solara.Text("「沒有班次」是晚上錄的，多數路線已經收班，但少數站牌可能還有車。", classes=["note"])
 
 
 @solara.component
@@ -667,6 +681,23 @@ def format_duration(duration):
 
 
 @solara.component
+def SnapshotCountdown(result, now):
+    """快照的時間不會前進，所以只寫錄製當時還有多久，不逐秒倒數。"""
+    next_bus, last_bus = result["next_bus"], result["last_bus"]
+
+    def describe(bus):
+        prefix = "" if bus["departure_type"] == "表訂" else "約 "
+        return prefix + format_duration(bus["departure"] - now)
+
+    with solara.Column(gap="4px", classes=["bus-card"]):
+        solara.Text(f"錄製當時，距離斷線還有 {describe(last_bus)}", style={"font-size": "20px", "font-weight": "bold"})
+        if next_bus["trip_id"] == last_bus["trip_id"]:
+            solara.Text("下一班就是末班車")
+        else:
+            solara.Text(f"下一班車：{describe(next_bus)}")
+
+
+@solara.component
 def OutageNotice(outage, now):
     """斷線時段：末班車發車後，到下一班首班車發車前。"""
     last_bus, first_bus = outage["last_bus"], outage["first_bus"]
@@ -686,8 +717,11 @@ def OutageNotice(outage, now):
 
 
 @solara.component
-def BusResult(result, now, expired, on_refresh):
-    """依六種狀態顯示結果。expired 為真，或末班車無法確定時，不倒數。"""
+def BusResult(result, now, expired, on_refresh, is_snapshot=False):
+    """依六種狀態顯示結果。expired 為真，或末班車無法確定時，不倒數。
+
+    is_snapshot 為真時，now 是快照的錄製時間，不是現在。
+    """
     today = now.date()
     status = result["status"]
     next_bus, last_bus = result["next_bus"], result["last_bus"]
@@ -699,7 +733,14 @@ def BusResult(result, now, expired, on_refresh):
     last_title = "目前查得到的最晚一班" if uncertain else "末班車"
 
     # 沒有車可倒數時也要放這個元件，跨到隔天才會自動更新
-    counting = status == timetable.STATUS_RUNNING and not expired and not uncertain
+    can_count = status == timetable.STATUS_RUNNING and not expired and not uncertain
+    # 瀏覽器用現在的時鐘倒數，快照模式不能用
+    counting = can_count and not is_snapshot
+    if is_snapshot:
+        solara.Warning(
+            f"以下依班表計算，並假設現在是快照的錄製時間 {now:%Y-%m-%d %H:%M}，請勿用來搭車。"
+            "關閉「改看快照」就會回到現在的時間。"
+        )
     Countdown(
         next_ms=to_milliseconds(next_bus["departure"]) if counting else None,
         next_estimated=counting and next_bus["departure_type"] != "表訂",
@@ -707,6 +748,8 @@ def BusResult(result, now, expired, on_refresh):
         last_estimated=counting and last_bus["departure_type"] != "表訂",
         event_refresh=lambda *_: on_refresh(),
     )
+    if can_count and is_snapshot:
+        SnapshotCountdown(result, now)
 
     if missing_trips:
         MissingNotice(missing_trips, has_result=status != timetable.STATUS_NO_TIME)
@@ -2004,6 +2047,7 @@ def Page():
     view, set_view = solara.use_state(VIEW_HOME)
     # 進入「資料來源」之前的頁面，按「回到」時使用
     last_view, set_last_view = solara.use_state(VIEW_HOME)
+    # False 是不看快照，其他是 live.SNAPSHOT_RUNNING 或 live.SNAPSHOT_ENDED
     use_snapshot, set_use_snapshot = solara.use_state(False)
     # 一打開網頁就取得寬度，切換到地圖時才能直接用正確的高度畫，不必重畫
     screen_width, set_screen_width = solara.use_state(0)
@@ -2025,6 +2069,9 @@ def Page():
     def open_sources():
         set_last_view(view)
         set_view(VIEW_SOURCES)
+
+    def choose_map_snapshot(value):
+        set_use_snapshot(live.SNAPSHOT_RUNNING if value else False)
 
     def find_bus(value):
         choose_town(value)
@@ -2048,7 +2095,8 @@ def Page():
         ScreenWidth(event_loaded=set_screen_width, event_resized=set_screen_width)
         with solara.Column(gap="16px", classes=["page-body", "clear"]):
             if view == VIEW_MAP:
-                ServiceMap(now, use_snapshot, set_use_snapshot, on_refresh=refresh, screen_width=screen_width)
+                # 公車位置只有傍晚的快照，所以地圖只分開或關
+                ServiceMap(now, bool(use_snapshot), choose_map_snapshot, on_refresh=refresh, screen_width=screen_width)
             elif view == VIEW_HEART:
                 TownHeartbeats(now, data_date, expired, on_refresh=refresh)
             elif view == VIEW_PROFILE:
@@ -2074,10 +2122,20 @@ def Page():
                     with solara.Column(classes=["card", "area-results"]):
                         if origin:
                             LiveArrivals(origin, home, now, use_snapshot, set_use_snapshot)
-                            result = timetable.find_buses(origin, home, now)
-                            BusResult(result, now, expired, on_refresh=refresh)
-                            # 換了站牌就重新選擇訊息與班次
-                            FamilyMessage(origin, home, result, now, expired).key(f"{origin}|{home}")
+                            # 只有手動改看快照時，班表才回到錄製時間。連線失敗而自動改用快照時，
+                            # 使用者可能真的在等車，仍要用現在的時間
+                            snapshot_time = live.get_snapshot_time(use_snapshot) if use_snapshot else None
+                            query_time = snapshot_time or now
+                            result = timetable.find_buses(origin, home, query_time)
+                            BusResult(
+                                result, query_time, expired, on_refresh=refresh,
+                                is_snapshot=snapshot_time is not None,
+                            )
+                            if snapshot_time:
+                                solara.Text("改看快照時不能傳 LINE 給家人，避免傳出過去的時刻。", classes=["note"])
+                            else:
+                                # 換了站牌就重新選擇訊息與班次
+                                FamilyMessage(origin, home, result, now, expired).key(f"{origin}|{home}")
                             ArrivalAlert(origin, home, use_snapshot).key(f"alert|{origin}|{home}")
                         else:
                             solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])

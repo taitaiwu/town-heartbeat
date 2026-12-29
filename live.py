@@ -36,6 +36,8 @@ SNAPSHOT_PATH = SNAPSHOT_DIR / "live_n1.json"
 # 車輛位置可以連續錄好幾份，檔名是 live_a1_日期_時間.json，依檔名順序就是時間順序
 VEHICLE_SNAPSHOT_PATTERN = "live_a1_*.json"
 CITY_SNAPSHOT_PATH = SNAPSHOT_DIR / "live_city_n1.json"
+# 晚上多數路線收班後錄的到站，只有公路客運
+NIGHT_SNAPSHOT_PATH = SNAPSHOT_DIR / "live_n1_night.json"
 CITY_VEHICLE_SNAPSHOT_PATTERN = "live_city_a1_*.json"
 
 TOKEN_URL = (
@@ -135,6 +137,10 @@ KIND_LIVE = "即時"
 KIND_LAST_SUCCESS = "最近一次成功的資料"
 KIND_SNAPSHOT = "快照"
 KIND_NONE = "無即時資料"
+
+# 展示用的兩種到站快照，也是頁面上的選項
+SNAPSHOT_RUNNING = "有班次"
+SNAPSHOT_ENDED = "沒有班次"
 
 
 class LiveError(Exception):
@@ -360,6 +366,7 @@ class LiveCache:
 _tokens = TokenStore()
 _snapshot = load_snapshot(SNAPSHOT_PATH)
 _cache = LiveCache(_snapshot, tokens=_tokens)
+_night_snapshot = load_snapshot(NIGHT_SNAPSHOT_PATH)
 _vehicle_snapshot = load_vehicle_snapshot(SNAPSHOT_DIR)
 _vehicle_cache = LiveCache(_vehicle_snapshot, request=request_vehicle_rows, tokens=_tokens)
 _city_snapshot = load_snapshot(CITY_SNAPSHOT_PATH)
@@ -431,7 +438,8 @@ def combine_results(results):
 def get_live_data(use_snapshot=False, systems=(INTERCITY,)):
     """取得即時資料或快照，給頁面使用。
 
-    use_snapshot 是頁面上的開關，設為 True 時一定讀快照。
+    use_snapshot 是頁面上的開關，設為 True 或 SNAPSHOT_RUNNING 時一定讀傍晚的快照，
+    設為 SNAPSHOT_ENDED 時讀晚上收班後的快照。
     環境變數沒有允許時，頁面也不能切換成即時資料。
     systems 是要查的公車種類，用 list_systems() 取得；沒有列出的不會呼叫 TDX。
 
@@ -446,9 +454,18 @@ def get_live_data(use_snapshot=False, systems=(INTERCITY,)):
     """
     if use_snapshot or not is_live_enabled():
         results = {INTERCITY: _snapshot, CITY: _city_snapshot}
+        if use_snapshot == SNAPSHOT_ENDED:
+            no_city = make_result(KIND_NONE, [], None, "收班後的快照沒有錄市區公車")
+            results = {INTERCITY: _night_snapshot, CITY: no_city}
         return dict(combine_results({system: results[system] for system in systems}))
     caches = {INTERCITY: _cache, CITY: _city_cache}
     return combine_results({system: caches[system].get() for system in systems})
+
+
+def get_snapshot_time(choice):
+    """展示用快照的錄製時間。choice 是 SNAPSHOT_RUNNING 或 SNAPSHOT_ENDED，沒有快照檔時回傳 None。"""
+    snapshot = _night_snapshot if choice == SNAPSHOT_ENDED else _snapshot
+    return snapshot["fetched_at"]
 
 
 def get_vehicle_data(use_snapshot=False, systems=(INTERCITY,)):

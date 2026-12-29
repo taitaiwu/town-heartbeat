@@ -1086,6 +1086,74 @@ class PageTest(unittest.TestCase):
         self.choose(box, "1. 家鄉在哪個鄉鎮市？", "竹塘鄉")
         self.assertNotIn("18:26（推估）", get_text(box))
 
+    def show_with_live(self, now, answer):
+        """允許即時資料，但用 answer 代替 TDX 的回應，不會連網。選好二林轉運站到西港。"""
+        real_get = live.get_live_data
+
+        def fake_get(use_snapshot=False, systems=()):
+            return real_get(use_snapshot, systems) if use_snapshot else answer
+
+        for patcher in (
+            patch.object(live, "is_live_enabled", return_value=True),
+            patch.object(live, "get_live_data", side_effect=fake_get),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        box = self.show_page(now)
+        self.choose(box, "1. 家鄉在哪個鄉鎮市？", "大城鄉")
+        self.choose(box, "2. 在哪一站下車？", "西港")
+        self.choose(box, "3. 從哪一站出發？", "二林轉運站")
+        return box
+
+    def test_snapshot_switch_moves_timetable_to_recorded_time(self):
+        """凌晨改看快照，班表也回到錄製的傍晚；關掉後回到現在。"""
+        now = taiwan_time(date(2026, 12, 31), 1, 0)
+        box = self.show_with_live(now, live.make_result(live.KIND_LIVE, [], now))
+        self.assertIn("距離首班車還有", get_text(box))
+        self.assertIn("傳 LINE 給家人", get_text(box).splitlines())
+
+        self.choose(box, "改看快照（展示用）", True)
+        text = get_text(box)
+        recorded = live.get_snapshot_time(live.SNAPSHOT_RUNNING)
+        self.assertIn(f"假設現在是快照的錄製時間 {recorded:%Y-%m-%d %H:%M}", text)
+        self.assertIn("錄製當時，距離斷線還有 約 ", text)
+        self.assertIn("18:26（推估）", text)
+        self.assertNotIn("距離首班車還有", text)
+        # 不逐秒倒數，也不能傳出過去的時刻
+        self.assertIsNone(get_countdown(box).last_ms)
+        self.assertNotIn("傳 LINE 給家人", text.splitlines())
+
+        self.choose(box, "改看快照（展示用）", False)
+        self.assertIn("距離首班車還有", get_text(box))
+        self.assertNotIn("錄製當時", get_text(box))
+
+    def test_snapshot_without_buses(self):
+        """選「沒有班次」時，即時到站與班表都回到晚上收班後。"""
+        now = taiwan_time(date(2026, 12, 31), 12, 0)
+        box = self.show_with_live(now, live.make_result(live.KIND_LIVE, [], now))
+        self.choose(box, "改看快照（展示用）", True)
+        toggle = next(
+            item for item in list_widgets(box)
+            if type(item).__name__ == "BtnToggle" and live.SNAPSHOT_ENDED in get_text(item)
+        )
+        toggle.v_model = live.SNAPSHOT_ENDED
+        end = time.monotonic() + 5
+        while "這條路線的末班車已過" not in get_text(box) and time.monotonic() < end:
+            time.sleep(0.02)
+        text = get_text(box)
+        self.assertIn("這條路線的末班車已過", text)
+        self.assertIn("假設現在是快照的錄製時間 2026-12-28 21:01", text)
+        self.assertIn("斷線中，今晚已無車", text)
+        self.assertNotIn("錄製當時，距離斷線還有", text)
+
+    def test_automatic_snapshot_keeps_current_time(self):
+        """連線失敗而自動改用快照時，班表仍用現在的時間。"""
+        now = taiwan_time(date(2026, 12, 31), 1, 0)
+        answer = live.make_result(live.KIND_SNAPSHOT, [], taiwan_time(date(2026, 12, 29), 17, 27), "連線失敗")
+        text = get_text(self.show_with_live(now, answer))
+        self.assertIn("距離首班車還有", text)
+        self.assertNotIn("假設現在是快照的錄製時間", text)
+
     def test_stop_menus_show_routes(self):
         """站牌選單列出路線，但選到的值仍是站名。"""
         box = self.show_page(taiwan_time(MONDAY, 12, 0))
