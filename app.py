@@ -224,6 +224,10 @@ METRIC_COUNT = "班次數"
 
 # 心電圖上一次跳動的左右寬度上限（分鐘）。班次密集時會自動縮窄，避免重疊
 BEAT_WIDTH = 5
+
+# 心電圖一次顯示幾小時。班次多的鄉鎮市一小時有四十多班，縮到 1 小時才分得開
+WHOLE_DAY = "全天"
+HEART_SPANS = {WHOLE_DAY: 24, "6 小時": 6, "1 小時": 1}
 HEART_COLOR = "#b5480b"
 REST_COLOR = "#8a8a8a"
 BAR_COLOR = "#c4c4c4"
@@ -1538,8 +1542,28 @@ def format_trip_time(trip):
     return prefix + trip["time"].strftime("%H:%M")
 
 
-def make_heartbeat_figure(trips_by_town, now_minutes, height=360):
-    """畫出各鄉 24 小時的心電圖，由上往下排列，共用同一個時間軸。"""
+def get_last_hour(trips_by_town):
+    """時間軸最晚到幾點。通常是 24，有過了午夜的班次時會更晚。"""
+    last = max((trip["departure_minutes"] for trips in trips_by_town.values() for trip in trips), default=0)
+    return max(24, last // 60 + 1)
+
+
+def make_time_ticks(hours):
+    """時間軸的刻度（分鐘）與文字。hours 是（開始、結束）的小時，None 是全天。"""
+    if hours is None:
+        ticks = [0, 360, 720, 1080, 1440]
+    else:
+        start, end = hours
+        step = 10 if end - start == 1 else 60  # 只看 1 小時的時候，每 10 分鐘一格
+        ticks = list(range(start * 60, end * 60 + 1, step))
+    return ticks, [f"{tick // 60}:{tick % 60:02d}" for tick in ticks]
+
+
+def make_heartbeat_figure(trips_by_town, now_minutes, height=360, hours=None):
+    """畫出各鄉的心電圖，由上往下排列，共用同一個時間軸。
+
+    hours 是要放大的（開始、結束）小時；None 時畫全天。
+    """
     figure = go.Figure()
     towns = list(trips_by_town)
     end = 24 * 60  # 時間軸的終點，有過了午夜的班次時會往後延長
@@ -1565,23 +1589,25 @@ def make_heartbeat_figure(trips_by_town, now_minutes, height=360):
             )
         )
         figure.add_annotation(
-            x=0, y=base + 1.35, text=f"<b>{town}</b>", showarrow=False, xanchor="left",
+            x=0, xref="paper", y=base + 1.35, text=f"<b>{town}</b>", showarrow=False, xanchor="left",
             font={"size": 14, "color": "#222"},
         )
 
     top = len(towns) * 2 - 0.3
-    figure.add_shape(
-        type="line", x0=now_minutes, x1=now_minutes, y0=-0.5, y1=top,
-        line={"color": "#555", "width": 1, "dash": "dot"},
-    )
-    figure.add_annotation(
-        x=now_minutes, y=top, text="現在", showarrow=False, yanchor="bottom",
-        font={"size": 12, "color": "#555"},
-    )
-    hours = [0, 6, 12, 18, 24]
+    shown = [0, end] if hours is None else [hours[0] * 60, hours[1] * 60]
+    if shown[0] <= now_minutes <= shown[1]:  # 放大到別的時段時，不畫「現在」
+        figure.add_shape(
+            type="line", x0=now_minutes, x1=now_minutes, y0=-0.5, y1=top,
+            line={"color": "#555", "width": 1, "dash": "dot"},
+        )
+        figure.add_annotation(
+            x=now_minutes, y=top, text="現在", showarrow=False, yanchor="bottom",
+            font={"size": 12, "color": "#555"},
+        )
+    ticks, labels = make_time_ticks(hours)
     figure.update_xaxes(
-        tickvals=[hour * 60 for hour in hours], ticktext=[f"{hour}:00" for hour in hours],
-        gridcolor="#eee", zeroline=False, fixedrange=True, range=[0, end],
+        tickvals=ticks, ticktext=labels,
+        gridcolor="#eee", zeroline=False, fixedrange=True, range=shown,
     )
     figure.update_yaxes(visible=False, fixedrange=True, range=[-0.5, top + 0.4])
     figure.update_layout(
@@ -1589,6 +1615,35 @@ def make_heartbeat_figure(trips_by_town, now_minutes, height=360):
         plot_bgcolor="white", dragmode=False, showlegend=False,
     )
     return figure
+
+
+@solara.component
+def HeartbeatChart(trips_by_town, now, height=360):
+    """心電圖，可以放大到 6 小時或 1 小時，再用滑桿選從幾點開始看。"""
+    span_name, set_span_name = solara.use_state(WHOLE_DAY)
+    start, set_start = solara.use_state(0)
+    now_minutes = now.hour * 60 + now.minute
+    span = HEART_SPANS[span_name]
+    last_start = get_last_hour(trips_by_town) - span
+    # 換了鄉鎮市或範圍之後，原本的開始時間可能太晚
+    shown_start = min(start, last_start)
+    hours = None if span_name == WHOLE_DAY else (shown_start, shown_start + span)
+
+    def choose_span(name):
+        if span_name == WHOLE_DAY:
+            # 從全天放大時，先看現在的時段
+            set_start(max(0, now.hour - HEART_SPANS[name] // 2))
+        set_span_name(name)
+
+    solara.Text("心電圖範圍（太密時可以放大）")
+    solara.ToggleButtonsSingle(value=span_name, values=list(HEART_SPANS), on_value=choose_span)
+    if hours:
+        solara.SliderInt(
+            f"顯示 {hours[0]}:00 到 {hours[1]}:00", value=shown_start, min=0, max=last_start,
+            on_value=set_start, thumb_label=False,
+        )
+    figure = make_heartbeat_figure(trips_by_town, now_minutes, height, hours)
+    Chart(figure, dependencies=[now.date(), now_minutes, list(trips_by_town), hours])
 
 
 def get_rate(town, trip_count):
@@ -1699,12 +1754,9 @@ def HeartOverview(trips_by_town, counts, now, expired):
 @solara.component
 def HeartComparison(trips_by_town, counts, now, expired):
     """並列選定鄉鎮市的愛心、心電圖與最晚一班。"""
-    today = now.date()
-    now_minutes = now.hour * 60 + now.minute
     HeartList(trips_by_town, counts, now, expired, layout="heart-row")
 
-    figure = make_heartbeat_figure(trips_by_town, now_minutes)
-    Chart(figure, dependencies=[today, now_minutes, list(trips_by_town)])
+    HeartbeatChart(trips_by_town, now)
     solara.Text("每一次跳動是一班車，平的地方就是沒有車。同一分鐘的班次會疊在一起。點選跳動可以看路線。")
 
     for town, trips in trips_by_town.items():
@@ -1931,9 +1983,7 @@ def ProfileTable(rows, values, town, compare):
 @solara.component
 def ProfileHeart(town, trips, untimed_count, now):
     """鄉鎮病歷的心電圖與最晚一班。"""
-    now_minutes = now.hour * 60 + now.minute
-    figure = make_heartbeat_figure({town: trips}, now_minutes, height=170)
-    Chart(figure, dependencies=[town, now.date(), now_minutes])
+    HeartbeatChart({town: trips}, now, height=170)
     if trips:
         last = trips[-1]
         solara.Text(f"最晚一班：{format_trip_time(last)}，{last['sub_route_name']} 往{last['destination']}")

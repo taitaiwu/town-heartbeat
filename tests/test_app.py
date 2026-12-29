@@ -957,6 +957,42 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(app.get_heart_status([], [], taiwan_time(MONDAY, 12, 0)), (False, "今天沒有班次"))
         self.assertTrue(app.make_heartbeat_figure({"大城鄉": []}, 720).data)
 
+    def test_zoomed_figure(self):
+        """放大後只顯示選定的時段，「現在」不在時段內就不畫。"""
+        trips = {"彰化市": timetable.list_town_trips("彰化市", MONDAY)}
+        figure = app.make_heartbeat_figure(trips, 720, hours=(17, 18))
+        self.assertEqual(list(figure.layout.xaxis.range), [1020, 1080])
+        self.assertEqual(figure.layout.xaxis.ticktext[1], "17:10")
+        self.assertEqual(len(figure.layout.shapes), 0)
+        figure = app.make_heartbeat_figure(trips, 720, hours=(9, 15))
+        self.assertEqual(figure.layout.xaxis.ticktext, ("9:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00"))
+        self.assertEqual(len(figure.layout.shapes), 1)
+        # 有過了午夜的班次時，時間軸要能看到那一班
+        self.assertEqual(app.get_last_hour({"大城鄉": []}), 24)
+        self.assertEqual(app.get_last_hour({"大城鄉": [{"departure_minutes": 1450}]}), 25)
+
+    def test_zoom_controls(self):
+        """放大時先看現在的時段，滑桿可以換時段，選回全天後滑桿消失。"""
+        def find_slider():
+            return next((item for item in list_widgets(box) if type(item).__name__ == "Slider"), None)
+
+        def choose_span(name):
+            group = next(
+                item for item in list_widgets(box)
+                if type(item).__name__ == "BtnToggle" and len(item.children) == len(app.HEART_SPANS)
+            )
+            group.v_model = name
+
+        box, text = self.show(taiwan_time(MONDAY, 23, 30), towns=("彰化市",))
+        self.assertIsNone(find_slider())
+        choose_span("6 小時")
+        self.assertIn("顯示 18:00 到 24:00", str(find_slider().label))
+        choose_span("1 小時")
+        find_slider().v_model = 17
+        self.assertIn("顯示 17:00 到 18:00", str(find_slider().label))
+        choose_span("全天")
+        self.assertIsNone(find_slider())
+
 
 class ProfileTest(unittest.TestCase):
     """檢查鄉鎮病歷。"""
