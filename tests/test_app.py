@@ -1051,6 +1051,54 @@ class PageTest(unittest.TestCase):
         labels = [getattr(item, "label", None) for item in list_widgets(box)]
         self.assertIn("2. 在哪一站下車？", labels)
 
+    def test_source_page_opens_from_every_view(self):
+        """每一頁都能進入資料來源，按「回到」會回到原本的頁面。"""
+        for view in (app.VIEW_HOME, app.VIEW_HEART, app.VIEW_PROFILE, app.VIEW_MAP):
+            with self.subTest(view=view):
+                box = self.show_page(taiwan_time(MONDAY, 12, 0))
+                toggle = next(item for item in list_widgets(box) if type(item).__name__ == "BtnToggle")
+                toggle.v_model = view
+                click_button(box, "資料來源與授權")
+                for title in app.SOURCES:
+                    self.assertIn(title, get_text(box).splitlines())
+                # 已經在資料來源頁，下方不再顯示進入的按鈕
+                self.assertNotIn("資料來源與授權", get_text(box))
+                click_button(box, f"回到「{view}」")
+                self.assertEqual(toggle.v_model, view)
+                self.assertIn("資料來源與授權", get_text(box))
+
+    def test_source_page_keeps_chosen_stops(self):
+        """看完資料來源再回到今晚回家，選好的站牌還在。"""
+        box = self.show_page(taiwan_time(MONDAY, 12, 0))
+        self.choose(box, "1. 家鄉在哪個鄉鎮市？", "大城鄉")
+        self.choose(box, "2. 在哪一站下車？", "西港")
+        self.choose(box, "3. 從哪一站出發？", "二林轉運站")
+        click_button(box, "資料來源與授權")
+        self.assertNotIn("18:26（推估）", get_text(box))
+        click_button(box, f"回到「{app.VIEW_HOME}」")
+        self.assertIn("18:26（推估）", get_text(box))
+
+    def test_source_page_content(self):
+        """資料來源頁要有平臺全名、授權連結，日期要和資料檔相同。"""
+        # Markdown 會轉成 HTML 放進元件，所以檢查傳給 Markdown 的文字
+        with patch.object(solara, "Markdown", wraps=solara.Markdown) as markdown:
+            element = app.SourcePage(timetable.get_data_date(), app.VIEW_HOME, on_back=lambda: None)
+            _, rc = solara.render(element, handle_error=False)
+            self.addCleanup(rc.close)
+        text = "\n".join(call.args[0] for call in markdown.call_args_list)
+        clinic_date = app.PROFILES["大城鄉"]["clinic_date"]
+        for expected in (
+            "交通部運輸資料流通服務平臺（TDX）", f"資料日期 {timetable.get_data_date()}", f"{clinic_date} 下載",
+            "不是即時資料", "內政部國土測繪中心", "https://tdx.transportdata.tw/term", "https://data.gov.tw/license",
+        ):
+            self.assertIn(expected, text)
+        # 日期都有填入，沒有留下大括號
+        self.assertNotIn("{", text)
+
+    def test_clinic_date_is_the_same_for_all_towns(self):
+        """資料來源頁只寫一個診所下載日期，所以各鄉鎮市必須相同。"""
+        self.assertEqual(len({row["clinic_date"] for row in app.PROFILES.values()}), 1)
+
     def test_source_and_expired_notice(self):
         fresh = get_text(self.show_page(taiwan_time(date(2027, 1, 24), 12, 0)))
         self.assertIn("依班表計算", fresh)
