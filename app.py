@@ -64,6 +64,11 @@ THEME_CSS = """
     background: #fdf6e7; border-left: 5px solid #f2b544; border-radius: 8px; padding: 12px 16px;
 }
 .page .live-card { border-left: 5px solid #1976d2; }
+/* 即時到站的一條路線：左邊路線、右邊時間，放不下時換行 */
+.page .live-row {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px;
+    padding: 6px 0; border-bottom: 1px solid #e5e7eb;
+}
 /* 開關下方預留給錯誤訊息的空白用不到，拿掉才會靠近選項 */
 .page .snapshot-choice .v-input__details { display: none; }
 
@@ -169,7 +174,7 @@ CITY_LIVE_URL = "https://chbus.chcg.gov.tw/driving-map"
 LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&lan=C"
 
 # 最重要的一條限制，直接顯示在「今晚回家」；其他的放在「使用限制」頁
-HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。"
+HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。**\n\n塞車、改道或臨時停駛都不會反映在這裡。"
 
 LIMITS = """
 - **即時到站涵蓋班表中的 54 條公路客運與 16 條市區公車。** 沒有資料不代表沒有車。
@@ -582,13 +587,7 @@ def ContactLinks(buses):
 
 
 def format_arrival(item, now, is_snapshot):
-    """把一條路線的即時狀態寫成文字。now 是用來計算還要幾分鐘的時間。"""
-    if item["arrival"] is None:
-        # 其他路線可能還有車，要寫明只指這一條
-        if item["status"] == "末班車已過":
-            return "這條路線的末班車已過"
-        # 保險用：狀態是「正常」，卻沒有預估時間
-        return "沒有預估時間" if item["status"] == "正常" else item["status"]
+    """把一條路線的預估到站時間寫成文字。now 是用來計算還要幾分鐘的時間。"""
     minutes = math.floor((item["arrival"] - now).total_seconds() / 60)
     clock = item["arrival"].astimezone(timetable.TAIWAN_TIME).strftime("%H:%M")
     if minutes < -1:
@@ -597,6 +596,16 @@ def format_arrival(item, now, is_snapshot):
     if minutes < 1:
         return f"{prefix}即將到站（約 {clock}）"
     return f"{prefix}約 {minutes} 分鐘後到站（約 {clock}）"
+
+
+def group_by_status(items):
+    """把沒有預估時間的路線依狀態合併，回傳 {狀態: [路線, …]}。"""
+    groups = {}
+    for item in items:
+        # 保險用：狀態是「正常」，卻沒有預估時間
+        status = "沒有預估時間" if item["status"] == "正常" else item["status"]
+        groups.setdefault(status, []).append(item["sub_route_name"])
+    return groups
 
 
 @solara.component
@@ -609,7 +618,6 @@ def LivePanel(data, routes, now):
             solara.Text(f"原因：{data['message']}")
         return
 
-    solara.Text(f"資料種類：{kind}｜資料時間：{fetched_at:%Y-%m-%d %H:%M}", style={"font-weight": "bold"})
     is_snapshot = kind == live.KIND_SNAPSHOT
     if is_snapshot:
         solara.Warning("這是先前錄下的快照，不是現在的公車位置，請勿用來搭車。")
@@ -618,12 +626,21 @@ def LivePanel(data, routes, now):
 
     # 快照要用錄製當時的時間計算，否則每一班都會變成已過站
     reference = fetched_at if is_snapshot else now
-    for item in live.find_arrivals(data["rows"], routes):
-        solara.Text(
-            f"{item['sub_route_name']}（{item['operator']}）：{format_arrival(item, reference, is_snapshot)}"
-        )
-    solara.Text("每條路線只顯示最近的一班。沒有資料不代表沒有車，末班車請看下方的班表。")
-    solara.Text(f"來源：交通部運輸資料流通服務平臺（TDX）{'與'.join(live.list_systems(routes))}預估到站")
+    items = live.find_arrivals(data["rows"], routes)
+    for item in items:
+        if item["arrival"]:
+            with solara.Div(classes=["live-row"]):
+                solara.Text(f"{item['sub_route_name']}（{item['operator']}）")
+                solara.Text(format_arrival(item, reference, is_snapshot), style={"font-weight": "bold"})
+    for status, names in group_by_status(item for item in items if not item["arrival"]).items():
+        solara.Text(f"{status}：{'、'.join(names)}")
+
+    solara.Text("每條路線只顯示最近的一班。沒有資料不代表沒有車，末班車請看下方的班表。", classes=["note"])
+    solara.Text(
+        f"資料種類：{kind}｜資料時間：{fetched_at:%Y-%m-%d %H:%M}｜"
+        f"來源：交通部運輸資料流通服務平臺（TDX）{'與'.join(live.list_systems(routes))}預估到站",
+        classes=["note"],
+    )
 
 
 @solara.component

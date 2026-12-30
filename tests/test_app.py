@@ -372,6 +372,22 @@ class LivePanelTest(unittest.TestCase):
         self.assertIn("當時約 8 分鐘後到站", text)
         self.assertNotIn("資料種類：即時", text)
 
+    def test_same_status_is_merged(self):
+        """沒有預估時間的路線依狀態合併成一行，有預估時間的不受影響。"""
+        items = [
+            {"sub_route_name": name, "operator": "彰化客運", "status": status, "arrival": arrival}
+            for name, status, arrival in (
+                ("6901", "正常", self.NOW + timedelta(minutes=8)), ("6902", "尚未發車", None),
+                ("6906", "尚未發車", None), ("6934", "末班車已過", None), ("6935", "正常", None),
+            )
+        ]
+        data = self.make_data(live.KIND_LIVE)
+        with patch.object(live, "find_arrivals", lambda rows, routes: items):
+            lines = self.show(data, self.NOW).splitlines()
+        for expected in ("6901（彰化客運）", "約 8 分鐘後到站（約 12:08）", "尚未發車：6902、6906",
+                         "末班車已過：6934", "沒有預估時間：6935"):
+            self.assertIn(expected, lines)
+
     def test_last_success_shows_reason_and_passed_time(self):
         data = self.make_data(live.KIND_LAST_SUCCESS, "TDX 呼叫次數過多（HTTP 429）")
         text = self.show(data, self.NOW + timedelta(minutes=20))
@@ -1174,10 +1190,10 @@ class PageTest(unittest.TestCase):
         )
         toggle.v_model = live.SNAPSHOT_ENDED
         end = time.monotonic() + 5
-        while "這條路線的末班車已過" not in get_text(box) and time.monotonic() < end:
+        while "末班車已過：" not in get_text(box) and time.monotonic() < end:
             time.sleep(0.02)
         text = get_text(box)
-        self.assertIn("這條路線的末班車已過", text)
+        self.assertIn("末班車已過：", text)
         self.assertIn("假設現在是快照的錄製時間 2026-12-28 21:01", text)
         self.assertIn("斷線中，今晚已無車", text)
         self.assertNotIn("錄製當時，距離斷線還有", text)
