@@ -97,10 +97,14 @@ LAYOUT_CSS = """
     .page-body { padding: 12px 8px 24px; }
 }
 @media (min-width: 960px) {
-    .two-columns { display: grid; align-items: start; }
+    /* 左右兩欄的卡片拉到一樣高 */
+    .two-columns { display: grid; align-items: stretch; }
+    /* 卡片拉高時，裡面的選單維持原本的高度 */
+    .two-columns .card .v-input { flex-grow: 0; }
     .heart-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     .profile-layout { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
-    .home-layout, .map-layout { grid-template-rows: auto 1fr; }
+    .home-layout, .map-layout, .profile-layout { grid-template-rows: auto 1fr; }
+    .profile-layout { grid-template-areas: "summary sections" "heart sections"; }
     .home-layout {
         grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
         grid-template-areas: "controls results" "details results";
@@ -113,9 +117,16 @@ LAYOUT_CSS = """
     .area-results { grid-area: results; }
     .area-figure { grid-area: figure; }
     .area-details { grid-area: details; }
+    .area-summary { grid-area: summary; }
+    .area-heart { grid-area: heart; }
+    .area-sections { grid-area: sections; }
+    /* 比例表有 26 列，比地圖長很多：右欄配合地圖的高度，表格在卡片裡捲動 */
+    .map-layout .area-details { contain: size; overflow-y: auto; }
 }
 /* 「鄉鎮病歷」的表格要夠寬才排兩欄，否則文字會擠在一起 */
 @media (min-width: 1200px) {
+    /* 表格排成兩欄後變矮，「心跳」移到下方橫跨整排，左右才會差不多高 */
+    .profile-layout { grid-template-areas: "summary sections" "heart heart"; grid-template-rows: auto auto; }
     .sections { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 """
@@ -2029,42 +2040,41 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
         event_refresh=lambda *_: on_refresh(),
     )
     solara.Style(HEART_CSS)
-    # 手機上由上往下排；電腦上左邊是基本資料與心跳，右邊是各段落的表格
+    # 手機上由上往下排；電腦上左邊是基本資料，右邊是各段落的表格
     with solara.Div(classes=["two-columns", "profile-layout"]):
-        with solara.Column(gap="16px", classes=["clear"]):
-            with solara.Column(classes=["card"]):
-                solara.Text("這個鄉鎮市，過得怎麼樣？", classes=["card-title"])
-                solara.Select("選擇鄉鎮市", values=TOWNS, value=town, on_value=set_town)
-                solara.Select("和誰對照？", values=[NO_COMPARE] + TOWNS, value=chosen, on_value=set_chosen)
+        with solara.Column(classes=["card", "area-summary"]):
+            solara.Text("這個鄉鎮市，過得怎麼樣？", classes=["card-title"])
+            solara.Select("選擇鄉鎮市", values=TOWNS, value=town, on_value=set_town)
+            solara.Select("和誰對照？", values=[NO_COMPARE] + TOWNS, value=chosen, on_value=set_chosen)
 
-                with solara.Div(style={"display": "flex", "gap": "12px", "align-items": "center"}):
-                    # 班表過期後，不再判斷現在有沒有車
-                    heart_style = get_heart_style(row["trip_rate"], beating and not expired)
-                    solara.Div(children=["♥"], classes=["town-heart"], style=heart_style)
-                    with solara.Column(gap="0px"):
-                        solara.Text(f"{town}　{row['median_age']:.1f} 歲", style={"font-size": "24px", "font-weight": "bold"})
-                        solara.Text(f"{row['population']:,} 人，{describe_weight(row['population_change'])}")
-                weight_note = "「瘦了」指人口減少" if row["population_change"] < 0 else "「胖了」指人口增加"
+            with solara.Div(style={"display": "flex", "gap": "12px", "align-items": "center"}):
+                # 班表過期後，不再判斷現在有沒有車
+                heart_style = get_heart_style(row["trip_rate"], beating and not expired)
+                solara.Div(children=["♥"], classes=["town-heart"], style=heart_style)
+                with solara.Column(gap="0px"):
+                    solara.Text(f"{town}　{row['median_age']:.1f} 歲", style={"font-size": "24px", "font-weight": "bold"})
+                    solara.Text(f"{row['population']:,} 人，{describe_weight(row['population_change'])}")
+            weight_note = "「瘦了」指人口減少" if row["population_change"] < 0 else "「胖了」指人口增加"
+            solara.Text(
+                f"歲數是年齡中位數，{describe_rank(values, town, 'median_age', '高低')}；{weight_note}。",
+                style={"font-size": "13px", "color": "#666"},
+            )
+            ProfileSummary(values, town)
+            if compare:
+                other = values[compare]
                 solara.Text(
-                    f"歲數是年齡中位數，{describe_rank(values, town, 'median_age', '高低')}；{weight_note}。",
-                    style={"font-size": "13px", "color": "#666"},
+                    f"對照：{compare} {other['median_age']:.1f} 歲，{other['population']:,} 人，"
+                    f"{describe_weight(other['population_change'])}"
                 )
-                ProfileSummary(values, town)
-                if compare:
-                    other = values[compare]
-                    solara.Text(
-                        f"對照：{compare} {other['median_age']:.1f} 歲，{other['population']:,} 人，"
-                        f"{describe_weight(other['population_change'])}"
-                    )
-                solara.Button(f"查{town}的今晚末班車", classes=["main-button"], on_click=lambda: on_find_bus(town))
-            with solara.Column(classes=["card"]):
-                solara.Text("心跳", classes=["card-title"])
-                if timetable.has_suspension(today):
-                    solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
-                ProfileHeart(town, trips, untimed, now)
-                ProfileTable(HEART_ROWS, values, town, compare)
-                solara.Text(f"班次與服務範圍依班表計算，不是即時資料｜班表日期：{data_date}")
-        with solara.Div(classes=["sections"]):
+            solara.Button(f"查{town}的今晚末班車", classes=["main-button"], on_click=lambda: on_find_bus(town))
+        with solara.Column(classes=["card", "area-heart"]):
+            solara.Text("心跳", classes=["card-title"])
+            if timetable.has_suspension(today):
+                solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
+            ProfileHeart(town, trips, untimed, now)
+            ProfileTable(HEART_ROWS, values, town, compare)
+            solara.Text(f"班次與服務範圍依班表計算，不是即時資料｜班表日期：{data_date}")
+        with solara.Div(classes=["sections", "area-sections"]):
             for title, rows in PROFILE_SECTIONS.items():
                 with solara.Column(classes=["card"]):
                     solara.Text(title, classes=["card-title"])
@@ -2192,7 +2202,7 @@ def Page():
             elif view == VIEW_LIMITS:
                 LimitsPage(last_view, on_back=lambda: set_view(last_view))
             else:
-                # 手機上由上往下是選單、結果、提醒；電腦上結果在右邊
+                # 手機上由上往下是選單、結果、傳給家人與提醒；電腦上結果在右邊，其他在左邊
                 with solara.Div(classes=["two-columns", "home-layout"]):
                     with solara.Column(classes=["card", "area-controls"]):
                         solara.Text("今晚要回哪裡？", classes=["card-title"])
@@ -2219,15 +2229,16 @@ def Page():
                                 result, query_time, expired, on_refresh=refresh,
                                 is_snapshot=snapshot_time is not None,
                             )
+                        else:
+                            solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
+                    with solara.Column(classes=["card", "area-details"]):
+                        if origin:
                             if snapshot_time:
                                 solara.Text("改看快照時不能傳 LINE 給家人，避免傳出過去的時刻。", classes=["note"])
                             else:
                                 # 換了站牌就重新選擇訊息與班次
                                 FamilyMessage(origin, home, result, now, expired).key(f"{origin}|{home}")
                             ArrivalAlert(origin, home, use_snapshot).key(f"alert|{origin}|{home}")
-                        else:
-                            solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
-                    with solara.Column(classes=["card", "area-details"]):
                         solara.Markdown(HOME_NOTICE)
             if view not in (VIEW_SOURCES, VIEW_LIMITS):
                 with solara.Row(justify="center", classes=["clear"]):
