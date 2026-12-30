@@ -1056,6 +1056,40 @@ class HeartbeatTest(unittest.TestCase):
         self.assertIsNone(find_slider())
 
 
+class NightMapTest(unittest.TestCase):
+    """檢查「今晚回家」一開始的夜間地圖。"""
+
+    def get_light(self, town, now, untimed_count=0):
+        return app.get_town_light(app.list_night_trips(town, now), now, untimed_count)[0]
+
+    def test_lights_go_out_after_last_bus(self):
+        """週三竹塘鄉最晚一班約 19:56。"""
+        day = date(2026, 12, 30)
+        self.assertEqual(self.get_light("竹塘鄉", taiwan_time(day, 19, 56)), app.LIGHT_ON)
+        self.assertEqual(self.get_light("竹塘鄉", taiwan_time(day, 19, 57)), app.LIGHT_OFF)
+        self.assertEqual(self.get_light("竹塘鄉", taiwan_time(day, 19, 57), 1), app.LIGHT_UNSURE)
+
+    def test_bus_after_midnight_belongs_to_the_night_before(self):
+        """田中鎮 00:10 還有一班，開走後要暗到早上的首班車。"""
+        day = date(2026, 12, 30)
+        self.assertEqual(self.get_light("田中鎮", taiwan_time(day, 0, 5)), app.LIGHT_ON)
+        for hour, minute in ((0, 11), (2, 59), (3, 0), (5, 0)):
+            self.assertEqual(self.get_light("田中鎮", taiwan_time(day, hour, minute)), app.LIGHT_OFF)
+        self.assertEqual(self.get_light("田中鎮", taiwan_time(day, 12, 0)), app.LIGHT_ON)
+
+    def test_no_trips(self):
+        self.assertEqual(app.get_town_light([], taiwan_time(MONDAY, 12, 0))[0], app.LIGHT_OFF)
+
+    def test_colors_follow_lights(self):
+        lights = {town: (app.LIGHT_ON, "") for town in app.TOWNS}
+        lights["竹塘鄉"] = (app.LIGHT_OFF, "")
+        figure = app.make_night_map(lights, 340)
+        fills = {trace.name: trace.fillcolor for trace in figure.data[:-1]}
+        self.assertEqual(set(fills), set(app.TOWNS))
+        self.assertEqual(fills["竹塘鄉"], app.LIGHT_FILLS[app.LIGHT_OFF])
+        self.assertEqual(fills["大城鄉"], app.LIGHT_FILLS[app.LIGHT_ON])
+
+
 class ProfileTest(unittest.TestCase):
     """檢查鄉鎮病歷。"""
 
@@ -1199,6 +1233,19 @@ class PageTest(unittest.TestCase):
         # 改選別的鄉，舊的結果要清掉
         self.choose(box, "1. 家鄉在哪個鄉鎮市？", "竹塘鄉")
         self.assertNotIn("18:26（推估）", get_text(box))
+
+    def test_night_map_before_choosing(self):
+        """選好出發站以前顯示夜間地圖，選好後換成查詢結果；班表過期時不顯示。"""
+        box = self.show_page(taiwan_time(date(2026, 12, 30), 12, 0))
+        self.assertIn("現在 12:00，26 個鄉鎮市還亮著", get_text(box))
+        self.assertIn("下一個熄燈：二水鄉", get_text(box))
+        self.choose(box, "1. 家鄉在哪個鄉鎮市？", "大城鄉")
+        self.assertIn("還亮著", get_text(box))
+        self.choose(box, "2. 在哪一站下車？", "西港")
+        self.choose(box, "3. 從哪一站出發？", "二林轉運站")
+        self.assertNotIn("還亮著", get_text(box))
+        expired = self.show_page(taiwan_time(date(2027, 1, 25), 12, 0))
+        self.assertNotIn("還亮著", get_text(expired))
 
     def show_with_live(self, now, answer):
         """允許即時資料，但用 answer 代替 TDX 的回應，不會連網。選好二林轉運站到西港。"""

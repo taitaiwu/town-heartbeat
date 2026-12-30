@@ -195,6 +195,15 @@ LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&
 # 最重要的一條限制，直接顯示在「今晚回家」；其他的放在「使用限制」頁
 HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。**\n\n塞車、改道或臨時停駛都不會反映在這裡。"
 
+# 夜間地圖：凌晨 3 點以前的車算前一晚的，否則 00:10 的班次會讓鄉鎮市從半夜亮到早上
+NIGHT_END_HOUR = 3
+LIGHT_ON = "亮著"
+LIGHT_OFF = "已熄燈"
+LIGHT_UNSURE = "可能還有車"
+LIGHT_FILLS = {LIGHT_ON: "#f2b544", LIGHT_OFF: "#232b36", LIGHT_UNSURE: "#232b36"}
+LIGHT_TEXTS = {LIGHT_ON: "#10151c", LIGHT_OFF: "#aab2bf", LIGHT_UNSURE: "#f2b544"}
+NIGHT_COLOR = "#10151c"
+
 LIMITS = """
 - **即時到站涵蓋班表中的 54 條公路客運與 16 條市區公車。** 沒有資料不代表沒有車。
 - **推估時刻可能不準。** 業者通常只公告起站的發車時刻，中途各站是推估值，請提早到站等車。
@@ -203,6 +212,7 @@ LIMITS = """
 - **尚未納入幸福巴士。** 查不到車，不代表當地沒有其他交通服務。
 - **同名站可能在不同地方。** 站名後面有括號時，請確認括號裡的地名。
 - **只列出直達車，** 不包含轉乘。
+- **地圖亮著不代表有車載您回家。** 只表示還有班次會停靠該鄉鎮市，不分方向與路線。
 - **搭車前請向客運業者確認，** 尤其是末班車。
 """
 
@@ -363,6 +373,8 @@ WIDE_SCREEN = 960
 # 地圖高度（px）。電腦螢幕較寬，地圖可以畫高一點
 MAP_HEIGHT = 480
 MAP_HEIGHT_WIDE = 680
+# 「今晚回家」的夜間地圖在手機上的高度，要讓地圖剛好填滿寬度
+NIGHT_MAP_HEIGHT = 340
 
 # 行駛中公車的光標顏色，要和橘色的站牌與服務範圍分得開
 BUS_COLOR = "#0b57d0"
@@ -2168,6 +2180,111 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
         )
 
 
+def list_night_trips(town, now):
+    """列出現在這一晚的班次：從凌晨 3 點到隔天凌晨 3 點。"""
+    start = now.replace(hour=NIGHT_END_HOUR, minute=0, second=0, microsecond=0)
+    if now < start:
+        start -= timedelta(days=1)
+    end = start + timedelta(days=1)
+    trips = timetable.list_town_trips(town, start.date()) + timetable.list_town_trips(town, end.date())
+    return [trip for trip in trips if start <= trip["time"] < end]
+
+
+def get_town_light(trips, now, untimed_count=0):
+    """判斷一個鄉鎮市的燈，回傳（狀態, 說明文字）。trips 是 list_night_trips() 的結果。"""
+    if trips and now < trips[0]["time"]:
+        return LIGHT_OFF, f"首班 {format_trip_time(trips[0])}"
+    if trips and now <= trips[-1]["time"]:
+        return LIGHT_ON, f"最晚一班 {format_trip_time(trips[-1])}"
+    if untimed_count:
+        # 缺少時刻的班次可能更晚，不能說已經沒有車
+        return LIGHT_UNSURE, "有班次缺少時刻"
+    if trips:
+        return LIGHT_OFF, f"最晚一班 {format_trip_time(trips[-1])} 已開走"
+    return LIGHT_OFF, "沒有班次"
+
+
+def make_night_map(lights, height):
+    """畫出彰化縣的夜間地圖。lights 是各鄉鎮市的（狀態, 說明文字）。"""
+    figure = go.Figure()
+    for feature in list_features("鄉鎮界")["features"]:
+        town = feature["properties"]["town"]
+        light = lights[town][0]
+        lons, lats = get_outline(feature["geometry"])
+        line = {"color": "#5b6472", "width": 1}
+        if light == LIGHT_UNSURE:
+            line = {"color": "#f2b544", "width": 1.5, "dash": "dot"}
+        figure.add_trace(
+            go.Scatter(
+                x=lons, y=lats, mode="lines", fill="toself", fillcolor=LIGHT_FILLS[light],
+                line=line, name=town, hoverinfo="skip",
+            )
+        )
+    centers = [get_town_center(town) for town in lights]
+    figure.add_trace(
+        go.Scatter(
+            x=[lon for lon, _ in centers], y=[lat for _, lat in centers], mode="text",
+            text=[f"<b>{town[:-1]}</b>" for town in lights],
+            textfont={"size": 12, "color": [LIGHT_TEXTS[light] for light, _ in lights.values()]},
+            customdata=[f"{town}：{light}<br>{note}" for town, (light, note) in lights.items()],
+            hovertemplate="%{customdata}<extra></extra>", name="鄉鎮市名稱",
+        )
+    )
+    middle_lat = sum(lat for _, lat in centers) / len(centers)
+    figure.update_xaxes(visible=False)
+    figure.update_yaxes(visible=False, scaleanchor="x", scaleratio=1 / math.cos(math.radians(middle_lat)))
+    figure.update_layout(
+        autosize=True, height=height, margin={"l": 8, "r": 8, "t": 8, "b": 8},
+        plot_bgcolor=NIGHT_COLOR, paper_bgcolor=NIGHT_COLOR, showlegend=False,
+        # 關閉拖曳，手機上滑過地圖時才能繼續捲動頁面
+        dragmode=False,
+    )
+    return figure
+
+
+@solara.component
+def NightMap(now, is_snapshot, screen_width, on_refresh):
+    """還沒選好站牌時顯示的地圖：還有車的鄉鎮市亮著，沒有車的暗掉。"""
+    trips_by_town = {town: list_night_trips(town, now) for town in TOWNS}
+    night = (now - timedelta(hours=NIGHT_END_HOUR)).date()
+    untimed = {row["town"]: row["untimed_count"] for row in timetable.list_town_counts(night)}
+    lights = {
+        town: get_town_light(trips, now, untimed.get(town, 0)) for town, trips in trips_by_town.items()
+    }
+    towns_on = [town for town, (light, _) in lights.items() if light == LIGHT_ON]
+    unsure_count = sum(light == LIGHT_UNSURE for light, _ in lights.values())
+
+    # 沒有要倒數，只借用它每分鐘更新一次「現在」；頁面關閉就停止
+    Countdown(
+        next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
+        event_refresh=lambda *_: on_refresh(),
+    )
+    moment = f"快照錄製當時（{now:%m/%d %H:%M}）" if is_snapshot else f"現在 {now:%H:%M}"
+    solara.Text(f"{moment}，{len(towns_on)} 個鄉鎮市還亮著", classes=["card-title"])
+    text = f"亮的還有車，暗的沒有車（{len(TOWNS) - len(towns_on)} 個）。"
+    if len(towns_on) == len(TOWNS):
+        text = "現在全縣都還有車，入夜後會一個一個暗下來。"
+    if unsure_count:
+        text += f"其中 {unsure_count} 個有虛線框，表示有班次缺少時刻，可能還有車。"
+    solara.Text(text)
+    if towns_on:
+        first = min(towns_on, key=lambda town: trips_by_town[town][-1]["time"])
+        solara.Text(f"下一個熄燈：{first}，最晚一班 {format_trip_time(trips_by_town[first][-1])}")
+    if timetable.has_suspension(night):
+        solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
+    height = MAP_HEIGHT if screen_width >= WIDE_SCREEN else NIGHT_MAP_HEIGHT
+    if screen_width:
+        Chart(make_night_map(lights, height), dependencies=[lights, height])
+    else:
+        # 剛開網頁時版面還沒排好，太早畫會量到錯的寬度，地圖右邊會被切掉。先用同高度的色塊佔位
+        solara.Div(style={"height": f"{height}px", "background": NIGHT_COLOR})
+    solara.Text(
+        "依班表計算，不是即時資料｜TDX。亮著只表示還有班次停靠，不一定能載您回家；"
+        "選好鄉鎮市與站牌後，這裡會顯示您的下一班車與末班車。",
+        classes=["note"],
+    )
+
+
 @solara.component
 def ExpiredNotice(expired):
     """班表過期時提醒使用者。資料日期寫在「資料來源」頁。"""
@@ -2273,6 +2390,10 @@ def Page():
             elif view == VIEW_LIMITS:
                 LimitsPage(last_view, on_back=lambda: set_view(last_view))
             else:
+                # 只有手動改看快照時，班表才回到錄製時間。連線失敗而自動改用快照時，
+                # 使用者可能真的在等車，仍要用現在的時間
+                snapshot_time = live.get_snapshot_time(use_snapshot) if use_snapshot else None
+                query_time = snapshot_time or now
                 # 手機上由上往下是選單、結果、傳給家人與提醒；電腦上結果在右邊，其他在左邊
                 with solara.Div(classes=["two-columns", "home-layout"]):
                     with solara.Column(classes=["card", "area-controls"]):
@@ -2291,16 +2412,15 @@ def Page():
                     with solara.Column(classes=["card", "area-results"]):
                         if origin:
                             LiveArrivals(origin, home, now, use_snapshot, set_use_snapshot)
-                            # 只有手動改看快照時，班表才回到錄製時間。連線失敗而自動改用快照時，
-                            # 使用者可能真的在等車，仍要用現在的時間
-                            snapshot_time = live.get_snapshot_time(use_snapshot) if use_snapshot else None
-                            query_time = snapshot_time or now
                             result = timetable.find_buses(origin, home, query_time)
                             BusResult(
                                 result, query_time, expired, on_refresh=refresh,
                                 is_snapshot=snapshot_time is not None,
                             )
+                        elif not expired:
+                            NightMap(query_time, snapshot_time is not None, screen_width, on_refresh=refresh)
                         else:
+                            # 班表過期後，不再判斷現在有沒有車
                             solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
                     with solara.Column(classes=["card", "area-details"]):
                         if origin:
