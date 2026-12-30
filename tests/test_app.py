@@ -1233,6 +1233,24 @@ class PageTest(unittest.TestCase):
                 self.assertEqual(toggle.v_model, view)
                 self.assertIn("資料來源與授權", get_text(box))
 
+    def test_limits_page_opens_from_every_view(self):
+        """每一頁都能進入使用限制，剛才的頁面排最前面，按「回到」會回到原本的頁面。"""
+        for view in app.PAGE_LIMITS:
+            with self.subTest(view=view):
+                box = self.show_page(taiwan_time(MONDAY, 12, 0))
+                toggle = next(item for item in list_widgets(box) if type(item).__name__ == "BtnToggle")
+                toggle.v_model = view
+                with patch.object(solara, "Markdown", wraps=solara.Markdown) as markdown:
+                    click_button(box, "使用限制")
+                texts = [call.args[0] for call in markdown.call_args_list]
+                self.assertEqual(texts[0], app.PAGE_LIMITS[view])
+                self.assertCountEqual(texts, app.PAGE_LIMITS.values())
+                # 已經在使用限制頁，下方不再顯示進入的按鈕
+                self.assertNotIn("資料來源與授權", get_text(box))
+                click_button(box, f"回到「{view}」")
+                self.assertEqual(toggle.v_model, view)
+                self.assertIn("使用限制", get_text(box))
+
     def test_source_page_keeps_chosen_stops(self):
         """看完資料來源再回到今晚回家，選好的站牌還在。"""
         box = self.show_page(taiwan_time(MONDAY, 12, 0))

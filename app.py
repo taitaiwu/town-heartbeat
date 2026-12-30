@@ -44,6 +44,7 @@ VIEW_PROFILE = "鄉鎮病歷"
 VIEW_MAP = "服務範圍地圖"
 # 不放在上方選單，從每頁最下方的按鈕進入
 VIEW_SOURCES = "資料來源"
+VIEW_LIMITS = "使用限制"
 
 # 頁面的外觀：灰底、白色卡片，標題列用深藍色配琥珀色。
 # 選擇器前面加上 .page，才能蓋過 Vuetify 的預設樣式
@@ -167,7 +168,7 @@ MAX_STOP_ROUTES = 2
 CITY_LIVE_URL = "https://chbus.chcg.gov.tw/driving-map"
 LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&lan=C"
 
-# 最重要的一條限制，直接顯示；其他的放在可收合的「使用限制」
+# 最重要的一條限制，直接顯示在「今晚回家」；其他的放在「使用限制」頁
 HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。** 塞車、改道或臨時停駛都不會反映在這裡。"
 
 LIMITS = """
@@ -281,6 +282,14 @@ PROFILE_LIMITS = """
 - **消防分隊只列數量，不排名。** 分隊數不等於人力，也不等於到場速度。
 - **班次尚未納入幸福巴士。**
 """
+
+# 「使用限制」頁的內容，每個頁面一張卡片
+PAGE_LIMITS = {
+    VIEW_HOME: LIMITS,
+    VIEW_HEART: HEART_LIMITS,
+    VIEW_PROFILE: PROFILE_LIMITS,
+    VIEW_MAP: MAP_LIMITS,
+}
 
 # 「資料來源」頁的內容，每個標題一張卡片。更新資料後，日期也要跟著改
 SOURCES = {
@@ -588,13 +597,6 @@ def format_arrival(item, now, is_snapshot):
     if minutes < 1:
         return f"{prefix}即將到站（約 {clock}）"
     return f"{prefix}約 {minutes} 分鐘後到站（約 {clock}）"
-
-
-@solara.component
-def Limits(title, text):
-    """可收合的使用限制，一開始是收起來的。"""
-    with solara.Details(title):
-        solara.Markdown(text)
 
 
 @solara.component
@@ -1513,7 +1515,6 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
             f"服務範圍依班表計算，不是即時資料｜TDX｜班表日期：{rows[0]['data_date']}",
             classes=["note"],
         )
-        Limits("地圖使用限制", MAP_LIMITS)
 
 
 def make_heartbeat_line(minutes):
@@ -1827,7 +1828,6 @@ def TownHeartbeats(now, data_date, expired, on_refresh):
             f"依班表計算，不是即時資料｜TDX｜班表日期：{data_date}｜人口為 2025 年 12 月底",
             classes=["note"],
         )
-        Limits("心跳圖使用限制", HEART_LIMITS)
 
 
 def get_town_values(today):
@@ -2068,7 +2068,6 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
             f"各機關公開資料｜人口為 2025 年 12 月底、學校為 114 學年、診所為 {row['clinic_date']} 下載",
             classes=["note"],
         )
-        Limits("鄉鎮病歷使用限制", PROFILE_LIMITS)
 
 
 @solara.component
@@ -2096,12 +2095,25 @@ def SourcePage(data_date, back_to, on_back):
 
 
 @solara.component
+def LimitsPage(back_to, on_back):
+    """使用限制：每個頁面一張卡片，進來之前的頁面（back_to）排在最前面。"""
+    views = [back_to] + [view for view in PAGE_LIMITS if view != back_to]
+    with solara.Row(classes=["clear"]):
+        solara.Button(f"回到「{back_to}」", classes=["main-button"], on_click=on_back)
+    with solara.Div(classes=["sections"]):
+        for view in views:
+            with solara.Column(classes=["card"]):
+                solara.Text(view, classes=["card-title"])
+                solara.Markdown(PAGE_LIMITS[view])
+
+
+@solara.component
 def Page():
     town, set_town = solara.use_state(None)
     home, set_home = solara.use_state(None)
     origin, set_origin = solara.use_state(None)
     view, set_view = solara.use_state(VIEW_HOME)
-    # 進入「資料來源」之前的頁面，按「回到」時使用
+    # 進入「資料來源」或「使用限制」之前的頁面，按「回到」時使用
     last_view, set_last_view = solara.use_state(VIEW_HOME)
     # False 是不看快照，其他是 live.SNAPSHOT_RUNNING 或 live.SNAPSHOT_ENDED
     use_snapshot, set_use_snapshot = solara.use_state(False)
@@ -2122,9 +2134,10 @@ def Page():
         set_home(value)
         set_origin(None)
 
-    def open_sources():
+    def open_extra_page(extra_view):
+        """進入「資料來源」或「使用限制」，並記住現在的頁面。"""
         set_last_view(view)
-        set_view(VIEW_SOURCES)
+        set_view(extra_view)
 
     def choose_map_snapshot(value):
         set_use_snapshot(live.SNAPSHOT_RUNNING if value else False)
@@ -2159,8 +2172,10 @@ def Page():
                 TownProfile(now, data_date, expired, town, on_find_bus=find_bus, on_refresh=refresh)
             elif view == VIEW_SOURCES:
                 SourcePage(data_date, last_view, on_back=lambda: set_view(last_view))
+            elif view == VIEW_LIMITS:
+                LimitsPage(last_view, on_back=lambda: set_view(last_view))
             else:
-                # 手機上由上往下是選單、結果、使用限制；電腦上結果在右邊
+                # 手機上由上往下是選單、結果、提醒；電腦上結果在右邊
                 with solara.Div(classes=["two-columns", "home-layout"]):
                     with solara.Column(classes=["card", "area-controls"]):
                         solara.Text("今晚要回哪裡？", classes=["card-title"])
@@ -2197,9 +2212,9 @@ def Page():
                             solara.Text("選好鄉鎮市與站牌後，這裡會顯示下一班車與末班車。", classes=["note"])
                     with solara.Column(classes=["card", "area-details"]):
                         solara.Markdown(HOME_NOTICE)
-                        Limits("其他使用限制", LIMITS)
-            if view != VIEW_SOURCES:
+            if view not in (VIEW_SOURCES, VIEW_LIMITS):
                 with solara.Row(justify="center", classes=["clear"]):
-                    solara.Button("資料來源與授權", text=True, on_click=open_sources)
+                    solara.Button("使用限制", text=True, on_click=lambda: open_extra_page(VIEW_LIMITS))
+                    solara.Button("資料來源與授權", text=True, on_click=lambda: open_extra_page(VIEW_SOURCES))
             # 一開啟頁面就先準備 LIFF，要傳送時才不必等
             LineShare(liff_ids=LIFF_IDS, text="")
