@@ -1103,6 +1103,17 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(app.describe_rank(values, "甲", "n", "多少"), "全縣並列最多")
         self.assertEqual(app.describe_rank(values, "丙", "n", "多少"), "全縣最少")
 
+    def test_rank_badges(self):
+        """名次放在小框裡，全縣最高或最低的才用醒目的顏色。"""
+        box, _ = self.show()
+        badges = {}
+        for item in list_widgets(box):
+            if "rank-badge" in str(getattr(item, "class_", "")):
+                badges[item.children[0]] = item.class_
+        self.assertIn("rank-extreme", badges["全縣最低"])
+        self.assertIn("rank-extreme", badges["全縣並列最少"])
+        self.assertNotIn("rank-extreme", badges["全縣第 3 少"])
+
     def test_rank_counts_from_the_nearer_end(self):
         values = {str(number): {"n": number} for number in range(1, 27)}
         for town, expected in (("26", "全縣最高"), ("23", "全縣第 4 高"), ("4", "全縣第 4 低"), ("13", "全縣居中，第 13 低")):

@@ -63,6 +63,12 @@ THEME_CSS = """
     display: flex; flex-direction: column; gap: 8px; line-height: 1.6;
     background: #fdf6e7; border-left: 5px solid #f2b544; border-radius: 8px; padding: 12px 16px;
 }
+.page .rank-badge {
+    display: inline-block; margin-top: 2px; padding: 0 8px; border-radius: 6px;
+    font-size: 13px; line-height: 1.6; background: #f3f4f6; color: #4b5563; border: 1px solid #e5e7eb;
+}
+/* 全縣最高或最低的項目，用琥珀色標出來 */
+.page .rank-badge.rank-extreme { background: #fdf6e7; color: #7a4a00; border-color: #f2b544; font-weight: 700; }
 .page .live-card { border-left: 5px solid #1976d2; }
 /* 即時到站的一條路線：左邊路線、右邊時間，放不下時換行 */
 .page .live-row {
@@ -1934,6 +1940,11 @@ def describe_rank(values, town, name, words):
     return f"{prefix}全縣{middle}{tied}第 {place} {word}"
 
 
+def get_rank_class(rank):
+    """名次小框的樣式，全縣最高或最低時用醒目的顏色。"""
+    return "rank-badge rank-extreme" if "最" in rank else "rank-badge"
+
+
 def format_change(change):
     """增減率，減少用負號，增加用加號。"""
     return f"{change:+.1%}".replace("-", "−")
@@ -2024,7 +2035,9 @@ def ProfileTable(rows, values, town, compare):
         title = [label]
         if rank_name:
             rank = describe_rank(values, town, rank_name, words)
-            title.append(solara.v.Html(tag="div", children=[rank], style_="font-size: 13px; color: #666;"))
+            # 外面包一層 div，小框才會排在項目名稱的下一行
+            badge = solara.v.Html(tag="span", children=[rank], class_=get_rank_class(rank))
+            title.append(solara.v.Html(tag="div", children=[badge]))
         cells = [solara.v.Html(tag="td", children=title, style_="padding: 6px 0;")]
         for name in towns:
             weight = "font-weight: bold; font-size: 18px;" if name == town else "color: #555;"
