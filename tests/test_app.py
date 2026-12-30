@@ -872,6 +872,16 @@ class BusLayerTest(unittest.TestCase):
         self.assertEqual(self.calls, [False])
         self.assertEqual(len(bus_map.names), 26)
 
+    def test_switches_are_grouped(self):
+        """三個開關放在同一組，快照開關只在打開公車後出現。"""
+        with patch.object(live, "is_live_enabled", lambda: True):
+            box = self.show(live.make_result(live.KIND_LIVE, self.make_rows(), self.NOW))
+            self.assertNotIn("改看快照（展示用）", [getattr(item, "label", "") for item in list_widgets(box)])
+            self.turn_on(box, "資料種類：即時")
+            group = next(item for item in list_widgets(box) if "map-switches" in str(getattr(item, "class_", "")))
+            labels = [item.label for item in list_widgets(group) if getattr(item, "label", "")]
+        self.assertEqual(labels, ["顯示行駛中的公車", "顯示街道底圖", "改看快照（展示用）"])
+
     def test_street_map_layers(self):
         self.assertEqual(len(app.list_features("鄉鎮界")["features"]), 26)
         for day_type in app.DAY_TYPES:

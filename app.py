@@ -69,8 +69,10 @@ THEME_CSS = """
     display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px;
     padding: 6px 0; border-bottom: 1px solid #e5e7eb;
 }
-/* 開關下方預留給錯誤訊息的空白用不到，拿掉才會靠近選項 */
-.page .snapshot-choice .v-input__details { display: none; }
+/* 開關下方預留給錯誤訊息的空白用不到，拿掉才會靠近下面的選項或開關 */
+.page .snapshot-choice .v-input__details, .page .map-switches .v-input__details { display: none; }
+/* 地圖頁的三個開關排緊一點，40 px 高仍方便用手指按 */
+.page .map-switches .v-input { --v-input-control-height: 40px; }
 
 /* 四個頁面按鈕：要放進手機寬度，所以縮小左右留白 */
 .page .view-buttons { max-width: 100%; background: transparent; }
@@ -1524,8 +1526,10 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
             solara.Text("入夜後，還有多少土地在公車站附近？", classes=["card-title"])
             solara.Text("橘色是有車停靠的站牌周圍 500 公尺。入夜後指 19:00 以後。")
             solara.Select("顯示範圍", values=[WHOLE_COUNTY] + TOWNS, value=focus, on_value=set_focus)
-            solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
-            solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
+            # 兩組按鈕放同一行，放不下時才換行
+            with solara.Row(gap="12px", style={"flex-wrap": "wrap"}):
+                solara.ToggleButtonsSingle(value=day_type, values=DAY_TYPES, on_value=set_day_type)
+                solara.ToggleButtonsSingle(value=period, values=PERIODS, on_value=set_period)
         with solara.Column(classes=["card", "area-figure"]):
             if use_bus_map:
                 (left, right), (bottom, top) = get_map_bounds(focus)
@@ -1538,9 +1542,13 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
                 Chart(figure, dependencies=[day_type, period, focus, shown, height])
 
         with solara.Column(classes=["card", "area-details"]):
-            solara.Switch(label="顯示行駛中的公車", value=show_buses, on_value=switch_buses)
-            if use_bus_map:
-                solara.Switch(label="顯示街道底圖", value=show_base, on_value=set_show_base)
+            # 開關集中在最上面，公車說明放在下方
+            with solara.Column(gap="0px", classes=["map-switches"]):
+                solara.Switch(label="顯示行駛中的公車", value=show_buses, on_value=switch_buses)
+                if use_bus_map:
+                    solara.Switch(label="顯示街道底圖", value=show_base, on_value=set_show_base)
+                if show_buses and live.is_live_enabled():
+                    solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
             if show_buses:
                 if map_failed:
                     solara.Warning("街道地圖無法載入，改用簡易地圖，公車每分鐘更新一次位置。")
@@ -1550,8 +1558,6 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
                         event_refresh=lambda *_: on_refresh(),
                     )
                 BusPanel(data, task.error, len(shown), len(vehicles), is_moving=use_bus_map)
-                if live.is_live_enabled():
-                    solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
     with solara.Column(classes=["card"]):
         solara.Text(f"{day_type}服務範圍占各鄉鎮市面積的比例", classes=["card-title"])
         solara.Text("入夜後比例低的排前面。", classes=["note"])
