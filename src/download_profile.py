@@ -12,16 +12,19 @@
     教育部統計處            國民小學校別資料
     中央健康保險署          健保特約醫事機構－診所
     彰化縣消防局            消防局據點
+    內政部警政署            警察局、分局、分駐所與派出所地址（壓縮檔，只取出資料表）
 
 戶政司的資料是全國的，這裡只留下彰化縣的村里；其他檔案照原樣存檔。
 """
 
 import gzip
+import io
 import json
 import ssl
 import sys
 import urllib.error
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -44,6 +47,10 @@ FILE_URLS = {
 FILE_URLS["clinics.csv"] = "https://info.nhi.gov.tw/api/iode0000s01/Dataset?rId=A21030000I-D21004-009"
 FILE_URLS["fire_stations.csv"] = (
     "https://www.chfd.gov.tw/df_ufiles/b/%E5%BD%B0%E5%8C%96%E7%B8%A3%E6%B6%88%E9%98%B2%E6%93%9A%E9%BB%9E.csv"
+)
+# 網址裡的 1151204 是資料日期。警政署更新後網址會變，要到 https://data.gov.tw/dataset/5958 查新的
+FILE_URLS["police_stations.csv"] = (
+    "https://www.tgos.tw/tgos/VirtualDir/Product/9927eb8a-efed-40c0-8bc4-83121ad6834a/1151204.zip"
 )
 
 TAIWAN_TIME = timezone(timedelta(hours=8))
@@ -110,6 +117,18 @@ def save(file_name, content):
     print(f"已存檔：{file_name}（{len(content) / 1024:.0f} KB）")
 
 
+def extract_csv(content):
+    """從壓縮檔取出資料表。manifest.csv 只是檔案清單，要略過。"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            names = [name for name in archive.namelist() if name.endswith(".csv") and name != "manifest.csv"]
+            if len(names) != 1:
+                raise DownloadError(f"壓縮檔裡應有 1 個資料表，實際有 {len(names)} 個")
+            return archive.read(names[0])
+    except zipfile.BadZipFile as error:
+        raise DownloadError("下載的內容不是壓縮檔") from error
+
+
 def check_file(file_name, content):
     """網站出錯時可能傳回網頁，要擋下來，避免覆蓋可用的舊檔。"""
     if content.lstrip()[:1] == b"<" or content.count(b"\n") < 10:
@@ -134,6 +153,8 @@ def download_all(refresh):
     for file_name, url in FILE_URLS.items():
         if is_needed(file_name):
             content = fetch(url)
+            if url.endswith(".zip"):
+                content = extract_csv(content)
             check_file(file_name, content)
             save(file_name, content)
 

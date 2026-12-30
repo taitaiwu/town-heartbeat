@@ -8,7 +8,7 @@
 要先執行 src/download_profile.py。
 
 輸出（data/profile/）：
-    town_profile.parquet    26 個鄉鎮市的人口、學校、診所與消防分隊
+    town_profile.parquet    26 個鄉鎮市的人口、學校、診所、消防分隊與派出所
 
 計算方式：
     年齡中位數      把單一年齡人口由小到大累計，在中位數所在的年齡內按人數比例內插
@@ -16,6 +16,7 @@
     診所            健保特約、合約未到期，不含牙醫與中醫；包含衛生所
     有平日夜診      登記星期一至五至少一天晚上看診
     學校            有學生的國小。民靖國小 2025 年 8 月併為竹塘國小的分校，學生計入竹塘國小
+    派出所          包含分駐所，不含警察局與分局
 """
 
 import csv
@@ -49,6 +50,7 @@ WEEKDAY_EVENINGS = [f"星期{day}晚上看診" for day in "一二三四五"]
 TOWN_COUNT = 26
 COUNTY_POPULATION = 1210206  # 彰化縣政府主計處人口速報，2025 年 12 月底
 FIRE_STATION_COUNT = 32  # 2026-12-27 與消防局網站核對
+POLICE_STATION_COUNT = 73  # 2026-12-30 與縣警察局的服務據點地圖核對
 
 
 class BuildError(Exception):
@@ -161,6 +163,16 @@ def count_fire_stations(rows, towns):
     return totals
 
 
+def count_police_stations(rows, towns):
+    """計算各鄉鎮市的派出所數，包含分駐所，不計警察局與分局。"""
+    totals = dict.fromkeys(towns, 0)
+    for row in rows:
+        town = find_town(row["地址"], towns)
+        if town and row["中文單位名稱"].strip().endswith(("派出所", "分駐所")):
+            totals[town] += 1
+    return totals
+
+
 def get_change(old, new):
     """增減率，例如 -0.12 表示減少 12%。"""
     return round((new - old) / old, 4)
@@ -178,6 +190,7 @@ def build_table():
     clinics = count_clinics(read_csv("clinics.csv"), towns, clinic_date)
     # 消防局的檔案是 Big5 編碼
     fire_stations = count_fire_stations(read_csv("fire_stations.csv", "cp950"), towns)
+    police_stations = count_police_stations(read_csv("police_stations.csv"), towns)
 
     rows = []
     for town in towns:
@@ -198,6 +211,7 @@ def build_table():
                 "schools_before": old_schools[town]["schools"],
                 **clinics[town],
                 "fire_stations": fire_stations[town],
+                "police_stations": police_stations[town],
                 "clinic_date": clinic_date,
             }
         )
@@ -212,6 +226,8 @@ def check_table(table):
         raise BuildError(f"人口合計 {table['population'].sum()}，和主計處的 {COUNTY_POPULATION} 不同")
     if table["fire_stations"].sum() != FIRE_STATION_COUNT or table["fire_stations"].min() < 1:
         raise BuildError("消防分隊的數量和 2026-12-27 核對的結果不同，請確認後再更新")
+    if table["police_stations"].sum() != POLICE_STATION_COUNT or table["police_stations"].min() < 1:
+        raise BuildError("派出所的數量和 2026-12-30 核對的結果不同，請確認後再更新")
     for name in ("births", "deaths", "students", "schools", "clinics"):
         if table[name].min() < 1:
             raise BuildError(f"有鄉鎮市的 {name} 是 0，請先確認原始資料")

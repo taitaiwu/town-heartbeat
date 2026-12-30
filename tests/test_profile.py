@@ -6,10 +6,12 @@
 不會連網。需要 data/raw/profile/ 的測試，在沒有原始檔的電腦上會略過。
 """
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+import zipfile
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -56,8 +58,23 @@ class CalculationTest(unittest.TestCase):
         rows = [{"firestrongholds": name, "address": "彰化縣大城鄉南平路911號"} for name in names]
         self.assertEqual(build.count_fire_stations(rows, ["大城鄉"]), {"大城鄉": 1})
 
+    def test_police_stations(self):
+        names = ["彰化縣警察局", "芳苑分局", "大城分駐所", "西港派出所"]
+        rows = [{"中文單位名稱": name, "地址": "彰化縣大城鄉東平路114號"} for name in names]
+        rows.append({"中文單位名稱": "大里派出所", "地址": "臺中市大里區東平路114號"})
+        self.assertEqual(build.count_police_stations(rows, ["大城鄉"]), {"大城鄉": 2})
+
 
 class DownloadTest(unittest.TestCase):
+    def test_csv_is_taken_from_zip(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("manifest.csv", "檔案清單")
+            archive.writestr("PoliceAddress.csv", "資料表")
+        self.assertEqual(download.extract_csv(buffer.getvalue()).decode("utf-8"), "資料表")
+        with self.assertRaises(download.DownloadError):
+            download.extract_csv(b"<html>")
+
     def test_incomplete_or_empty_answer_is_rejected(self):
         row = {"site_id": "彰化縣大城鄉"}
         answers = [
@@ -94,6 +111,8 @@ class SavedTableTest(unittest.TestCase):
         self.assertEqual(len(rows), 26)
         self.assertEqual(sum(row["population"] for row in rows), 1210206)
         self.assertEqual(sum(row["fire_stations"] for row in rows), 32)
+        self.assertEqual(sum(row["police_stations"] for row in rows), 73)
+        self.assertEqual({row["town"]: row["police_stations"] for row in rows}["大城鄉"], 2)
 
     def test_dacheng(self):
         row = next(row for row in timetable.list_town_profiles() if row["town"] == "大城鄉")

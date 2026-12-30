@@ -1076,7 +1076,7 @@ class ProfileTest(unittest.TestCase):
         box, text = self.show()
         for expected in ("大城鄉　52.0 歲", "14,146 人，5 年瘦了 12.2%", "「瘦了」指人口減少", "病歷摘要", "57 人", "238 人", "4.2 人", "−28.7%",
                          "39 班", "全縣居中，第 13 少", "4.9%", "西港派出所", "5 年前是 5 所",
-                         "基本資料", "全縣並列最少", "牙醫診所", "消防分隊", "不是即時資料"):
+                         "基本資料", "全縣並列最少", "牙醫診所", "消防分隊", "派出所（含分駐所）", "不是即時資料"):
             self.assertIn(expected, text)
         # 一開始不對照，選了才出現
         self.assertNotIn("對照：", text)
@@ -1103,9 +1103,10 @@ class ProfileTest(unittest.TestCase):
         # 和自己對照時，只顯示一欄
         self.assertNotIn("對照：", self.choose(box, label, "大村鄉"))
 
-    def test_fire_stations_are_not_ranked(self):
+    def test_fire_and_police_stations_are_not_ranked(self):
         rows = {row[0]: row for row in app.BASIC_ROWS}
         self.assertIsNone(rows["消防分隊"][2])
+        self.assertIsNone(rows["派出所（含分駐所）"][2])
 
     def test_rank_with_ties(self):
         values = {"甲": {"n": 3}, "乙": {"n": 3}, "丙": {"n": 1}}

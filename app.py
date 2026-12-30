@@ -304,6 +304,7 @@ PROFILE_LIMITS = """
 - **看診時段是診所向健保署登記的，** 可能臨時調整，就醫前請先打電話確認。
 - **設施少不代表沒有人照顧，** 也可以到鄰近鄉鎮市使用服務。
 - **消防分隊只列數量，不排名。** 分隊數不等於人力，也不等於到場速度。
+- **派出所包含分駐所，只列數量，不排名。** 不含警察局與分局；數量不等於警力，也不代表夜間有人駐守。
 - **班次尚未納入幸福巴士。**
 """
 
@@ -335,19 +336,20 @@ SOURCES = {
 - **出生與死亡：** [內政部戶政司](https://data.gov.tw/dataset/77140)，2025 年 2 月至 2026 年 1 月
 - **國小：** [教育部統計處](https://data.gov.tw/dataset/6240)，114 學年，增減與 109 學年相比
 - **診所：** [衛生福利部中央健康保險署](https://data.gov.tw/dataset/39283)，{clinic_date} 下載
-- **派出所：** [聯合報，2026-07-31](https://udn.com/news/story/7320/9663056)，只查到大城、芳苑、竹塘的情形
+- **派出所數量：** [內政部警政署](https://data.gov.tw/dataset/5958)，2026-12-04 的資料，包含分駐所
+- **派出所夜間駐守：** [聯合報，2026-07-31](https://udn.com/news/story/7320/9663056)，只查到大城、芳苑、竹塘的情形
 - **消防分隊：** [彰化縣消防局](https://data.gov.tw/dataset/174692)，2026-12-27 核對
 """,
     "授權": """
 - **TDX：** 依[資料授權條款](https://tdx.transportdata.tw/term)使用
-- **國土測繪中心界線、戶政司、教育部、健保署、消防局與彰化縣政府主計處：** 依[政府資料開放授權條款第 1 版](https://data.gov.tw/license)使用
+- **國土測繪中心界線、戶政司、教育部、健保署、消防局、警政署與彰化縣政府主計處：** 依[政府資料開放授權條款第 1 版](https://data.gov.tw/license)使用
 - **街道底圖：** 依[國土測繪圖資服務雲服務使用條款](https://maps.nlsc.gov.tw/pro/use_clause.jsp)使用
 
 班次、服務範圍、比例與名次由本專題整理計算，不是各機關發布的數字。
 """,
 }
 
-# 各鄉鎮市的人口、學校、診所與消防分隊，伺服器啟動時讀一次
+# 各鄉鎮市的人口、學校、診所、消防分隊與派出所，伺服器啟動時讀一次
 PROFILES = {row["town"]: row for row in timetable.list_town_profiles()}
 
 # 鄉鎮界與服務範圍的圖形，伺服器啟動時讀一次
@@ -2030,6 +2032,7 @@ BASIC_ROWS = [
     ("每千人診所", lambda row: f"{row['clinic_rate']:.2f} 家", "clinic_rate", "多少"),
     ("牙醫診所", lambda row: f"{row['dental_clinics']} 家", None, None),
     ("消防分隊", lambda row: f"{row['fire_stations']} 個", None, None),
+    ("派出所（含分駐所）", lambda row: f"{row['police_stations']} 個", None, None),
 ]
 HEART_ROWS = [
     ("今天的班次", lambda row: f"{row['trips']} 班", None, None),

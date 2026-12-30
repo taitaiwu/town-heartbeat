@@ -17,7 +17,7 @@
     list_map_stops()                 地圖上的站牌
     list_town_trips(town, date)      某一天停靠某鄉的車次，用來畫心跳
     list_town_counts(date)           某一天各鄉鎮市的車次數，與沒有時刻的車次數
-    list_town_profiles()             各鄉鎮市的人口、學校、診所與消防分隊
+    list_town_profiles()             各鄉鎮市的人口、學校、診所、消防分隊與派出所
 """
 
 from datetime import datetime, timedelta, timezone
@@ -135,7 +135,7 @@ def list_map_stops():
 
 
 def list_town_profiles():
-    """列出 26 個鄉鎮市的人口、學校、診所與消防分隊，由 src/build_profile.py 整理。"""
+    """列出 26 個鄉鎮市的人口、學校、診所、消防分隊與派出所，由 src/build_profile.py 整理。"""
     return run_query("SELECT * FROM town_profile ORDER BY town", [])
 
 
