@@ -197,6 +197,9 @@ HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。**\n\n
 
 # 夜間地圖：凌晨 3 點以前的車算前一晚的，否則 00:10 的班次會讓鄉鎮市從半夜亮到早上
 NIGHT_END_HOUR = 3
+# 夜間地圖的滑桿每格幾分鐘，以及一天共有幾格
+SLIDER_MINUTES = 15
+SLIDER_STEPS = 24 * 60 // SLIDER_MINUTES
 LIGHT_ON = "亮著"
 LIGHT_OFF = "已熄燈"
 LIGHT_UNSURE = "可能還有車"
@@ -2180,11 +2183,17 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
         )
 
 
-def list_night_trips(town, now):
-    """列出現在這一晚的班次：從凌晨 3 點到隔天凌晨 3 點。"""
+def get_night_start(now):
+    """現在這一晚從哪個時刻算起：最近一次的凌晨 3 點。"""
     start = now.replace(hour=NIGHT_END_HOUR, minute=0, second=0, microsecond=0)
     if now < start:
         start -= timedelta(days=1)
+    return start
+
+
+def list_night_trips(town, now):
+    """列出現在這一晚的班次：從凌晨 3 點到隔天凌晨 3 點。"""
+    start = get_night_start(now)
     end = start + timedelta(days=1)
     trips = timetable.list_town_trips(town, start.date()) + timetable.list_town_trips(town, end.date())
     return [trip for trip in trips if start <= trip["time"] < end]
@@ -2245,11 +2254,24 @@ def make_night_map(lights, height):
 @solara.component
 def NightMap(now, is_snapshot, screen_width, on_refresh):
     """還沒選好站牌時顯示的地圖：還有車的鄉鎮市亮著，沒有車的暗掉。"""
-    trips_by_town = {town: list_night_trips(town, now) for town in TOWNS}
-    night = (now - timedelta(hours=NIGHT_END_HOUR)).date()
-    untimed = {row["town"]: row["untimed_count"] for row in timetable.list_town_counts(night)}
+    # 滑桿選的格數，None 是跟著現在時間走
+    chosen_step, set_chosen_step = solara.use_state(None)
+    start = get_night_start(now)
+    night = start.date()
+    # 同一晚的班次只查一次，拖動滑桿時不必重查
+    trips_by_town = solara.use_memo(
+        lambda: {town: list_night_trips(town, now) for town in TOWNS}, dependencies=[night],
+    )
+    untimed = solara.use_memo(
+        lambda: {row["town"]: row["untimed_count"] for row in timetable.list_town_counts(night)},
+        dependencies=[night],
+    )
+    now_step = int((now - start) / timedelta(minutes=SLIDER_MINUTES))
+    shown_time = now
+    if chosen_step is not None:
+        shown_time = start + timedelta(minutes=chosen_step * SLIDER_MINUTES)
     lights = {
-        town: get_town_light(trips, now, untimed.get(town, 0)) for town, trips in trips_by_town.items()
+        town: get_town_light(trips, shown_time, untimed.get(town, 0)) for town, trips in trips_by_town.items()
     }
     towns_on = [town for town, (light, _) in lights.items() if light == LIGHT_ON]
     unsure_count = sum(light == LIGHT_UNSURE for light, _ in lights.values())
@@ -2259,17 +2281,25 @@ def NightMap(now, is_snapshot, screen_width, on_refresh):
         next_ms=None, next_estimated=False, last_ms=None, last_estimated=False,
         event_refresh=lambda *_: on_refresh(),
     )
-    moment = f"快照錄製當時（{now:%m/%d %H:%M}）" if is_snapshot else f"現在 {now:%H:%M}"
+    if chosen_step is not None:
+        day_name = "隔天" if shown_time.date() > night else "假設是"
+        moment = f"{day_name} {shown_time:%H:%M}"
+    elif is_snapshot:
+        moment = f"快照錄製當時（{now:%m/%d %H:%M}）"
+    else:
+        moment = f"現在 {now:%H:%M}"
     solara.Text(f"{moment}，{len(towns_on)} 個鄉鎮市還亮著", classes=["card-title"])
     text = f"亮的還有車，暗的沒有車（{len(TOWNS) - len(towns_on)} 個）。"
     if len(towns_on) == len(TOWNS):
-        text = "現在全縣都還有車，入夜後會一個一個暗下來。"
+        text = "全縣都還有車，入夜後會一個一個暗下來。"
     if unsure_count:
         text += f"其中 {unsure_count} 個有虛線框，表示有班次缺少時刻，可能還有車。"
-    solara.Text(text)
+    # 滑桿上方的文字固定行數，拖動時滑桿才不會上下跳；行數會變的說明放在滑桿下面
     if towns_on:
         first = min(towns_on, key=lambda town: trips_by_town[town][-1]["time"])
         solara.Text(f"下一個熄燈：{first}，最晚一班 {format_trip_time(trips_by_town[first][-1])}")
+    else:
+        solara.Text("沒有亮著的鄉鎮市")
     if timetable.has_suspension(night):
         solara.Warning("適逢國定假日或停駛日，已扣除停駛的班次，請以業者公告為準。")
     height = MAP_HEIGHT if screen_width >= WIDE_SCREEN else NIGHT_MAP_HEIGHT
@@ -2278,6 +2308,15 @@ def NightMap(now, is_snapshot, screen_width, on_refresh):
     else:
         # 剛開網頁時版面還沒排好，太早畫會量到錯的寬度，地圖右邊會被切掉。先用同高度的色塊佔位
         solara.Div(style={"height": f"{height}px", "background": NIGHT_COLOR})
+    solara.Text(f"拖動滑桿，看鄉鎮市幾點熄燈（凌晨 {NIGHT_END_HOUR} 點到隔天凌晨 {NIGHT_END_HOUR} 點）")
+    solara.SliderInt(
+        "時間", value=now_step if chosen_step is None else chosen_step, min=0, max=SLIDER_STEPS - 1,
+        on_value=set_chosen_step, thumb_label=False,
+    )
+    if chosen_step is not None:
+        back_label = "回到錄製時間" if is_snapshot else "回到現在"
+        solara.Button(back_label, classes=["main-button"], on_click=lambda: set_chosen_step(None))
+    solara.Text(text)
     solara.Text(
         "依班表計算，不是即時資料｜TDX。亮著只表示還有班次停靠，不一定能載您回家；"
         "選好鄉鎮市與站牌後，這裡會顯示您的下一班車與末班車。",

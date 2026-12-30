@@ -1247,6 +1247,33 @@ class PageTest(unittest.TestCase):
         expired = self.show_page(taiwan_time(date(2027, 1, 25), 12, 0))
         self.assertNotIn("還亮著", get_text(expired))
 
+    def test_night_map_slider(self):
+        """拖動滑桿會改看那個時刻，標題不能寫成現在；按「回到現在」會恢復。"""
+        def find_slider():
+            return next(item for item in list_widgets(box) if type(item).__name__ == "Slider")
+
+        box = self.show_page(taiwan_time(date(2026, 12, 30), 12, 7))
+        # 12:07 在 12:00 那一格：從凌晨 3 點起第 36 格
+        self.assertEqual(find_slider().v_model, 36)
+        self.assertNotIn("回到現在", get_text(box))
+        find_slider().v_model = 78
+        self.assertIn("假設是 22:30，9 個鄉鎮市還亮著", get_text(box))
+        self.assertNotIn("現在 12:07", get_text(box))
+        find_slider().v_model = 84
+        self.assertIn("隔天 00:00，4 個鄉鎮市還亮著", get_text(box))
+        click_button(box, "回到現在")
+        self.assertIn("現在 12:07，26 個鄉鎮市還亮著", get_text(box))
+        self.assertEqual(find_slider().v_model, 36)
+
+    def test_night_map_follows_the_clock(self):
+        """沒有拖動滑桿時，時間往前走不會被當成使用者選的時間。"""
+        box = self.show_page(taiwan_time(date(2026, 12, 30), 12, 7))
+        with patch.object(timetable, "get_taiwan_now", return_value=taiwan_time(date(2026, 12, 30), 19, 30)):
+            get_countdown(box)._handle_custom_msg({"event": "refresh", "data": None}, [])
+            text = get_text(box)
+        self.assertIn("現在 19:30，24 個鄉鎮市還亮著", text)
+        self.assertNotIn("假設是", text)
+
     def show_with_live(self, now, answer):
         """允許即時資料，但用 answer 代替 TDX 的回應，不會連網。選好二林轉運站到西港。"""
         real_get = live.get_live_data
