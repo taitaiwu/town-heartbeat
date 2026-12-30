@@ -743,6 +743,24 @@ class BusLayerTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"沒有出現：{expected}\n{get_text(box)}")
 
+    def test_panel_notes_depend_on_kind(self):
+        """即時資料要說明畫面延遲，快照要警告；簡易地圖上的車不會連續移動，不寫移動的說明。"""
+        cases = (
+            (live.KIND_LIVE, True, ["慢約 90 秒", "是推估", "1–2 分鐘"], ["請勿用來搭車"]),
+            (live.KIND_SNAPSHOT, True, ["請勿用來搭車", "是推估"], ["慢約", "1–2 分鐘"]),
+            (live.KIND_LIVE, False, ["不代表沒有車"], ["慢約", "是推估", "1–2 分鐘"]),
+        )
+        for kind, is_moving, shown, hidden in cases:
+            with self.subTest(kind=kind, is_moving=is_moving):
+                data = live.make_result(kind, [], self.NOW)
+                box, rc = solara.render(app.BusPanel(data, None, 2, 3, is_moving), handle_error=False)
+                self.addCleanup(rc.close)
+                text = get_text(box)
+                for expected in shown + [f"資料種類：{kind}", "地圖範圍內 2 輛，範圍外 1 輛", "來源：TDX"]:
+                    self.assertIn(expected, text)
+                for unexpected in hidden:
+                    self.assertNotIn(unexpected, text)
+
     def test_no_query_until_switched_on(self):
         box = self.show(live.make_result(live.KIND_LIVE, self.make_rows(), self.NOW))
         time.sleep(0.2)

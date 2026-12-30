@@ -1445,23 +1445,29 @@ def BusPanel(data, error, shown_count, total_count, is_moving):
             solara.Text(f"原因：{data['message']}")
         return
 
-    solara.Text(
-        f"公車位置｜資料種類：{data['kind']}｜資料時間：{data['fetched_at']:%Y-%m-%d %H:%M}",
-        style={"font-weight": "bold"},
-    )
-    if data["kind"] == live.KIND_SNAPSHOT:
-        solara.Warning("這是先前錄下的快照，不是現在的公車位置，請勿用來搭車。")
-    if data["message"]:
-        solara.Warning(f"無法更新公車位置：{data['message']}")
-    solara.Text(f"地圖範圍內 {shown_count} 輛，範圍外 {total_count - shown_count} 輛。沒有光標不代表沒有車。")
-    if is_moving:
-        solara.Text("車輛位置是 GPS 回報，兩次 GPS 之間的移動是推估。放大地圖比較看得出移動。")
-        if data["kind"] != live.KIND_SNAPSHOT:
-            solara.Text(
-                f"畫面比實際慢約 {BUS_DELAY_SECONDS} 秒，剛打開時可能要等 1–2 分鐘，車子才會開始移動。"
-            )
-    solara.Text("箭頭是行駛方向，圓點是停著或方向不明的車。點選可以看路線與回報時間。")
-    solara.Text("來源：TDX 動態定時資料")
+    is_snapshot = data["kind"] == live.KIND_SNAPSHOT
+    with solara.Column(gap="4px", classes=["bus-card", "live-card"]):
+        solara.Text(
+            f"公車位置：地圖範圍內 {shown_count} 輛，範圍外 {total_count - shown_count} 輛", style={"font-weight": "bold"},
+        )
+        if is_snapshot:
+            solara.Warning("這是先前錄下的快照，不是現在的公車位置，請勿用來搭車。")
+        if data["message"]:
+            solara.Warning(f"無法更新公車位置：{data['message']}")
+        solara.Text("箭頭是行駛方向，圓點是停著或方向不明的車。點選可以看路線與回報時間。")
+        if is_moving and not is_snapshot:
+            solara.Text("剛打開時要等 1–2 分鐘，車子才會開始移動，放大地圖比較明顯。")
+
+        notes = "沒有光標不代表沒有車。"
+        if is_moving:
+            notes += "兩次 GPS 回報之間的移動是推估。"
+            if not is_snapshot:
+                notes += f"畫面比實際慢約 {BUS_DELAY_SECONDS} 秒。"
+        solara.Text(notes, classes=["note"])
+        solara.Text(
+            f"資料種類：{data['kind']}｜資料時間：{data['fetched_at']:%Y-%m-%d %H:%M}｜來源：TDX 動態定時資料",
+            classes=["note"],
+        )
 
 
 @solara.component
