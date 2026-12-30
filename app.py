@@ -439,6 +439,35 @@ def BusMap(areas, towns, stops, names, show_base, bounds, buses, height, color, 
     """有街道底圖、公車連續移動的地圖，畫面與動畫寫在 components/bus_map.vue。"""
 
 
+class ChartWidget(go.FigureWidget):
+    """關掉「點兩下就重設範圍」的 Plotly 圖。
+
+    手機上點一下會被 Plotly 當成點兩下，放大的地圖會跳回全縣（B-07）。
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Plotly 建立圖時會填入自己的設定，所以要在建立之後才加上
+        self._config = {**self._config, "doubleClick": False}
+
+
+@solara.component
+def PlotlyFigure(figure, dependencies):
+    """和 solara.FigurePlotly 相同，但改用 ChartWidget，因為 FigurePlotly 不能傳入 doubleClick 設定。"""
+    element = ChartWidget.element()
+
+    def update_figure():
+        widget = solara.get_widget(element)
+        widget.layout = figure.layout
+        old_count = len(widget.data)
+        widget.add_traces(figure.data)
+        # 先加新的、再移除舊的，畫面才不會空白一下
+        widget.data = widget.data[old_count:]
+
+    solara.use_effect(update_figure, dependencies)
+    return element
+
+
 @solara.component
 def Chart(figure, dependencies):
     """放一張 Plotly 圖，寬度跟著螢幕變。dependencies 改變時更新圖的內容。"""
@@ -447,7 +476,7 @@ def Chart(figure, dependencies):
     with solara.Div(style={"width": "0", "min-width": "100%", "overflow": "hidden"}):
         ScreenWidth(event_loaded=lambda value: None, event_resized=set_width)
         # Plotly 更新過內容後會固定寬度，不再跟著視窗縮放。換一個 key，寬度或高度改變時就會重畫
-        solara.FigurePlotly(figure, dependencies=dependencies).key(f"chart-{width}-{figure.layout.height}")
+        PlotlyFigure(figure, dependencies=dependencies).key(f"chart-{width}-{figure.layout.height}")
 
 
 def format_time(moment, today):

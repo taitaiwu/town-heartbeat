@@ -872,6 +872,15 @@ class BusLayerTest(unittest.TestCase):
         self.assertEqual(self.calls, [False])
         self.assertEqual(len(bus_map.names), 26)
 
+    def test_tapping_does_not_reset_the_map(self):
+        """手機點一下會被當成點兩下，所以要關掉點兩下重設範圍，否則會跳回全縣。"""
+        box = self.show(live.make_result(live.KIND_LIVE, [], self.NOW))
+        chart = next(item for item in list_widgets(box) if isinstance(item, app.go.FigureWidget))
+        self.assertIs(chart.get_state()["_config"]["doubleClick"], False)
+        select = next(item for item in list_widgets(box) if getattr(item, "label", "") == "顯示範圍")
+        select.v_model = "大城鄉"
+        self.assertEqual(list(chart.layout.xaxis.range), app.get_town_bounds("大城鄉")[0])
+
     def test_switches_are_grouped(self):
         """三個開關放在同一組，快照開關只在打開公車後出現。"""
         with patch.object(live, "is_live_enabled", lambda: True):
