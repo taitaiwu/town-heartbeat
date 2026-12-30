@@ -1059,15 +1059,91 @@ class HeartbeatTest(unittest.TestCase):
 class NightMapTest(unittest.TestCase):
     """檢查「今晚回家」一開始的夜間地圖。"""
 
-    def get_light(self, town, now, untimed_count=0):
-        return app.get_town_light(app.list_night_trips(town, now), now, untimed_count)[0]
+    def get_light(self, town, now, untimed=False):
+        return app.get_town_light(app.list_night_trips(town, now), now, untimed)[0]
+
+    def show_map(self, now, answer=None):
+        """畫出地圖，回傳畫面文字與查詢 TDX 的次數。有 answer 時代替 TDX 的回應，不會連網。"""
+        with (
+            patch.object(live, "is_live_enabled", return_value=answer is not None),
+            patch.object(live, "get_live_data", return_value=answer) as get_data,
+        ):
+            box, rc = solara.render(app.NightMap(now, False, 0, on_refresh=lambda: None), handle_error=False)
+            self.addCleanup(rc.close)
+            end = time.time() + 5
+            while "正在用 TDX" in get_text(box) and time.time() < end:
+                time.sleep(0.02)
+            return get_text(box), get_data.call_count
+
+    def make_answer(self, now, minutes):
+        """6290 在福興鄉的站牌（THB305759），minutes 分鐘後到站。"""
+        row = {
+            "SubRouteUID": "THB629001", "StopUID": "THB305759", "StopStatus": 0,
+            "SrcTransTime": now.isoformat(), "EstimateTime": minutes * 60, "PlateNumb": "測試-01",
+        }
+        return live.make_result(live.KIND_LIVE, [row], now)
+
+    def test_untimed_trips_end_after_the_longest_trip(self):
+        """缺少時刻的班次，發車 5 小時後當作開完；沒有起站時間的一直不確定。"""
+        day = date(2026, 12, 30)
+        stop = {"start_time": "17:05"}
+        self.assertTrue(app.may_still_run(stop, day, taiwan_time(day, 22, 5)))
+        self.assertFalse(app.may_still_run(stop, day, taiwan_time(day, 22, 6)))
+        self.assertTrue(app.may_still_run({"start_time": None}, day, taiwan_time(day, 23, 59)))
+
+    def test_longest_trip_covers_the_timetable(self):
+        """更新班表後，如果有全程更久的班次，LONGEST_TRIP 也要跟著改。"""
+        longest = timetable.run_query(
+            "SELECT max(d) AS minutes FROM (SELECT max(departure_minutes) - min(departure_minutes) AS d "
+            "FROM stop_times GROUP BY trip_id)", [],
+        )[0]["minutes"]
+        self.assertLessEqual(timedelta(minutes=longest), app.LONGEST_TRIP)
+
+    def test_untimed_stops_match_the_counts(self):
+        """和「鄉鎮心跳」用的缺少時刻班次數相同。"""
+        for day in (date(2026, 12, 30), date(2027, 1, 1), date(2027, 1, 2)):
+            trips = {}
+            for stop in timetable.list_untimed_stops(day):
+                trips.setdefault(stop["town"], set()).add(stop["trip_id"])
+            counts = {row["town"]: row["untimed_count"] for row in timetable.list_town_counts(day)}
+            self.assertEqual(
+                {town: len(ids) for town, ids in trips.items()}, {town: n for town, n in counts.items() if n},
+            )
+
+    def test_live_bus_lights_up_a_town(self):
+        """22:30 福興鄉依班表不確定，即時資料查到有車就點亮；沒查到不會說沒有車。"""
+        now = taiwan_time(date(2026, 12, 30), 22, 30)
+        text, count = self.show_map(now)
+        self.assertIn("9 個鄉鎮市還亮著", text)
+        self.assertIn("其中 3 個有虛線框", text)
+        self.assertEqual(count, 0)
+        text, count = self.show_map(now, self.make_answer(now, 10))
+        self.assertIn("10 個鄉鎮市還亮著", text)
+        self.assertIn("福興鄉依即時資料還有車", text)
+        self.assertEqual(count, 1)
+        text, _ = self.show_map(now, self.make_answer(now, -5))
+        self.assertIn("9 個鄉鎮市還亮著", text)
+        self.assertIn("不代表沒有車", text)
+
+    def test_old_and_snapshot_data_never_light_up(self):
+        now = taiwan_time(date(2026, 12, 30), 22, 30)
+        old = self.make_answer(now, 10) | {"fetched_at": now - timedelta(minutes=6)}
+        for answer in (old, self.make_answer(now, 10) | {"kind": live.KIND_SNAPSHOT}):
+            text, _ = self.show_map(now, answer)
+            self.assertIn("9 個鄉鎮市還亮著", text)
+            self.assertIn("無法確認", text)
+
+    def test_no_query_when_the_timetable_is_enough(self):
+        """白天全縣都亮著，不必花 TDX 額度。"""
+        now = taiwan_time(date(2026, 12, 30), 12, 0)
+        self.assertEqual(self.show_map(now, self.make_answer(now, 10))[1], 0)
 
     def test_lights_go_out_after_last_bus(self):
         """週三竹塘鄉最晚一班約 19:56。"""
         day = date(2026, 12, 30)
         self.assertEqual(self.get_light("竹塘鄉", taiwan_time(day, 19, 56)), app.LIGHT_ON)
         self.assertEqual(self.get_light("竹塘鄉", taiwan_time(day, 19, 57)), app.LIGHT_OFF)
-        self.assertEqual(self.get_light("竹塘鄉", taiwan_time(day, 19, 57), 1), app.LIGHT_UNSURE)
+        self.assertEqual(self.get_light("竹塘鄉", taiwan_time(day, 19, 57), True), app.LIGHT_UNSURE)
 
     def test_bus_after_midnight_belongs_to_the_night_before(self):
         """田中鎮 00:10 還有一班，開走後要暗到早上的首班車。"""

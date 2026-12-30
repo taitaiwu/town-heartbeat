@@ -200,6 +200,8 @@ NIGHT_END_HOUR = 3
 # 夜間地圖的滑桿每格幾分鐘，以及一天共有幾格
 SLIDER_MINUTES = 15
 SLIDER_STEPS = 24 * 60 // SLIDER_MINUTES
+# 缺少時刻的班次，從起站發車多久後當作已經開完。班表中全程最長約 4 小時 52 分
+LONGEST_TRIP = timedelta(hours=5)
 LIGHT_ON = "亮著"
 LIGHT_OFF = "已熄燈"
 LIGHT_UNSURE = "可能還有車"
@@ -216,6 +218,7 @@ LIMITS = """
 - **同名站可能在不同地方。** 站名後面有括號時，請確認括號裡的地名。
 - **只列出直達車，** 不包含轉乘。
 - **地圖亮著不代表有車載您回家。** 只表示還有班次會停靠該鄉鎮市，不分方向與路線。
+- **地圖的虛線框表示可能還有車。** 缺少時刻的班次，從起站發車 5 小時後當作已經開完；嚴重誤點時可能不準。晚上會再查公路客運的即時到站，查到有車才點亮，查不到不代表沒有車。
 - **搭車前請向客運業者確認，** 尤其是末班車。
 """
 
@@ -2199,13 +2202,50 @@ def list_night_trips(town, now):
     return [trip for trip in trips if start <= trip["time"] < end]
 
 
-def get_town_light(trips, now, untimed_count=0):
-    """判斷一個鄉鎮市的燈，回傳（狀態, 說明文字）。trips 是 list_night_trips() 的結果。"""
+def may_still_run(stop, night, now):
+    """缺少時刻的班次現在是否可能還沒開完。stop 是 timetable.list_untimed_stops() 的一列。"""
+    if stop["start_time"] is None:
+        return True
+    hour, minute = stop["start_time"].split(":")[:2]
+    return now <= timetable.to_datetime(night, int(hour) * 60 + int(minute)) + LONGEST_TRIP
+
+
+def find_live_buses(rows, stops_by_town, now):
+    """從即時到站找出還有車要來的鄉鎮市，回傳 {鄉鎮市: 說明文字}。
+
+    只用來確認「有車」；查不到時不能說沒有車，所以不會出現在結果裡。
+    """
+    found = {}
+    for town, stops in stops_by_town.items():
+        arrivals = [item for item in live.find_arrivals(rows, stops) if item["arrival"] and item["arrival"] >= now]
+        if arrivals:
+            clock = arrivals[0]["arrival"].astimezone(timetable.TAIWAN_TIME)
+            found[town] = f"即時資料：{arrivals[0]['sub_route_name']} 約 {clock:%H:%M} 到站"
+    return found
+
+
+def describe_live_check(data, live_buses, now):
+    """說明虛線框的即時查詢結果。data 是 None 時表示還在查。"""
+    if data is None:
+        return "正在用 TDX 即時到站確認虛線框的鄉鎮市…"
+    if not is_usable_for_alert(data, now):
+        return "目前沒有可用的即時資料，虛線框的鄉鎮市無法確認。"
+    source = f"TDX 公路客運預估到站，{data['kind']}，資料時間 {data['fetched_at']:%H:%M}"
+    if live_buses:
+        return f"{'、'.join(live_buses)}依即時資料還有車（{source}）。"
+    return f"即時資料沒有查到虛線框鄉鎮市的車，但不代表沒有車（{source}）。"
+
+
+def get_town_light(trips, now, untimed=False):
+    """判斷一個鄉鎮市的燈，回傳（狀態, 說明文字）。trips 是 list_night_trips() 的結果。
+
+    untimed 表示有缺少時刻的班次可能還沒開完。
+    """
     if trips and now < trips[0]["time"]:
         return LIGHT_OFF, f"首班 {format_trip_time(trips[0])}"
     if trips and now <= trips[-1]["time"]:
         return LIGHT_ON, f"最晚一班 {format_trip_time(trips[-1])}"
-    if untimed_count:
+    if untimed:
         # 缺少時刻的班次可能更晚，不能說已經沒有車
         return LIGHT_UNSURE, "有班次缺少時刻"
     if trips:
@@ -2262,17 +2302,35 @@ def NightMap(now, is_snapshot, screen_width, on_refresh):
     trips_by_town = solara.use_memo(
         lambda: {town: list_night_trips(town, now) for town in TOWNS}, dependencies=[night],
     )
-    untimed = solara.use_memo(
-        lambda: {row["town"]: row["untimed_count"] for row in timetable.list_town_counts(night)},
-        dependencies=[night],
-    )
+    untimed_stops = solara.use_memo(lambda: timetable.list_untimed_stops(night), dependencies=[night])
     now_step = int((now - start) / timedelta(minutes=SLIDER_MINUTES))
     shown_time = now
     if chosen_step is not None:
         shown_time = start + timedelta(minutes=chosen_step * SLIDER_MINUTES)
+    possible_stops = [stop for stop in untimed_stops if may_still_run(stop, night, shown_time)]
+    untimed_towns = {stop["town"] for stop in possible_stops}
     lights = {
-        town: get_town_light(trips, shown_time, untimed.get(town, 0)) for town, trips in trips_by_town.items()
+        town: get_town_light(trips, shown_time, town in untimed_towns) for town, trips in trips_by_town.items()
     }
+    scheduled_on = [town for town, (light, _) in lights.items() if light == LIGHT_ON]
+
+    # 班表無法確定的鄉鎮市，才用即時資料確認。滑桿選的時刻與快照都不是現在，不查，節省 TDX 額度
+    stops_to_check = {}
+    if chosen_step is None and not is_snapshot and live.is_live_enabled():
+        for stop in possible_stops:
+            if lights[stop["town"]][0] == LIGHT_UNSURE and live.is_covered(stop["sub_route_uid"]):
+                stops_to_check.setdefault(stop["town"], []).append(stop)
+    systems = live.list_systems([stop for stops in stops_to_check.values() for stop in stops])
+    task = solara.lab.use_task(
+        lambda: live.get_live_data(False, systems) if systems else None,
+        dependencies=[now, systems], raise_error=False,
+    )
+    # 更新時先保留上一次的結果，地圖才不會每分鐘閃一下
+    data = task.value or task.latest
+    live_buses = {}
+    if stops_to_check and is_usable_for_alert(data, now):
+        live_buses = find_live_buses(data["rows"], stops_to_check, now)
+    lights.update({town: (LIGHT_ON, note) for town, note in live_buses.items()})
     towns_on = [town for town, (light, _) in lights.items() if light == LIGHT_ON]
     unsure_count = sum(light == LIGHT_UNSURE for light, _ in lights.values())
 
@@ -2295,9 +2353,11 @@ def NightMap(now, is_snapshot, screen_width, on_refresh):
     if unsure_count:
         text += f"其中 {unsure_count} 個有虛線框，表示有班次缺少時刻，可能還有車。"
     # 滑桿上方的文字固定行數，拖動時滑桿才不會上下跳；行數會變的說明放在滑桿下面
-    if towns_on:
-        first = min(towns_on, key=lambda town: trips_by_town[town][-1]["time"])
+    if scheduled_on:
+        first = min(scheduled_on, key=lambda town: trips_by_town[town][-1]["time"])
         solara.Text(f"下一個熄燈：{first}，最晚一班 {format_trip_time(trips_by_town[first][-1])}")
+    elif towns_on:
+        solara.Text("依班表都已熄燈，亮著的是即時資料查到有車")
     else:
         solara.Text("沒有亮著的鄉鎮市")
     if timetable.has_suspension(night):
@@ -2317,8 +2377,13 @@ def NightMap(now, is_snapshot, screen_width, on_refresh):
         back_label = "回到錄製時間" if is_snapshot else "回到現在"
         solara.Button(back_label, classes=["main-button"], on_click=lambda: set_chosen_step(None))
     solara.Text(text)
+    if stops_to_check:
+        if task.error:
+            solara.Text("即時資料發生錯誤，虛線框的鄉鎮市無法確認。", classes=["note"])
+        else:
+            solara.Text(describe_live_check(data, live_buses, now), classes=["note"])
     solara.Text(
-        "依班表計算，不是即時資料｜TDX。亮著只表示還有班次停靠，不一定能載您回家；"
+        "地圖依班表計算｜TDX。亮著只表示還有班次停靠，不一定能載您回家；"
         "選好鄉鎮市與站牌後，這裡會顯示您的下一班車與末班車。",
         classes=["note"],
     )

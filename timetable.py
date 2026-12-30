@@ -487,6 +487,41 @@ def list_town_counts(service_date):
     )
 
 
+def list_untimed_stops(service_date):
+    """列出某個營運日會停靠、但在該鄉鎮市完全沒有時刻的班次，每個站牌一列，已扣除停駛。
+
+    start_time 是起站的發車時間（例如 "17:05"），少數班次連這個也沒有，是 None。
+    """
+    return run_query(
+        """
+        SELECT town,
+               trip_id,
+               split_part(trip_id, '-', 1) AS sub_route_uid,
+               sub_route_name,
+               operator,
+               stop_uid,
+               start_time
+        FROM missing_stops
+        WHERE town IS NOT NULL
+          AND CASE ?
+                WHEN 0 THEN mon
+                WHEN 1 THEN tue
+                WHEN 2 THEN wed
+                WHEN 3 THEN thu
+                WHEN 4 THEN fri
+                WHEN 5 THEN sat
+                WHEN 6 THEN sun
+              END
+          AND trip_id NOT IN (SELECT trip_id FROM suspended_dates WHERE date = ?)
+          AND (town, trip_id) NOT IN (
+                SELECT (town, trip_id) FROM stop_times WHERE town IS NOT NULL
+              )
+        ORDER BY town, trip_id, stop_sequence
+        """,
+        [service_date.weekday(), service_date],
+    )
+
+
 def to_datetime(service_date, minutes):
     """把營運日與分鐘數換成臺灣時間。分鐘數超過 1440 時會進到隔天。"""
     midnight = datetime(
