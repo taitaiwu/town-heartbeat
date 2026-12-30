@@ -54,7 +54,6 @@ THEME_CSS = """
 .page .main-button { background: #10151c !important; color: #f5f0e6 !important; }
 .page .hero { background: #10151c; color: #f5f0e6; padding: 24px 32px 16px; border-radius: 0; }
 .page .hero-title { font-size: 32px; font-weight: 700; line-height: 1.4; }
-.page .hero-note { color: #b4bac4; font-size: 14px; line-height: 1.6; }
 .page .card { background: white; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px 24px; }
 .page .card-title { font-size: 20px; font-weight: 700; color: #111827; }
 .page .note { color: #5b6472; font-size: 14px; line-height: 1.6; }
@@ -2073,17 +2072,13 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
 
 
 @solara.component
-def DataSource(data_date, expired):
-    """班表的種類、來源與資料日期。"""
+def ExpiredNotice(expired):
+    """班表過期時提醒使用者。資料日期寫在「資料來源」頁。"""
     if expired:
         solara.Error(
             f"班表已過期（資料超過 {timetable.MAX_DATA_AGE_DAYS} 天），已停止倒數。"
             "以下時刻僅供參考，請向業者確認。"
         )
-    solara.Text(
-        f"依班表計算｜交通部運輸資料流通服務平臺（TDX）｜資料日期：{data_date}",
-        classes=["hero-note"],
-    )
 
 
 @solara.component
@@ -2148,7 +2143,7 @@ def Page():
         with solara.Column(gap="8px", classes=["hero"]):
             solara.Text("你的家鄉，今晚幾點斷線？", classes=["hero-title"])
             solara.Text("查詢彰化縣 26 個鄉鎮市的回家末班車。")
-            DataSource(data_date, expired)
+            ExpiredNotice(expired)
             solara.ToggleButtonsSingle(
                 value=view, values=[VIEW_HOME, VIEW_HEART, VIEW_PROFILE, VIEW_MAP], on_value=set_view,
                 classes=["view-buttons"],

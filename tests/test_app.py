@@ -1265,10 +1265,10 @@ class PageTest(unittest.TestCase):
         """資料來源頁只寫一個診所下載日期，所以各鄉鎮市必須相同。"""
         self.assertEqual(len({row["clinic_date"] for row in app.PROFILES.values()}), 1)
 
-    def test_source_and_expired_notice(self):
+    def test_expired_notice(self):
+        """標題區不寫資料日期，只在班表過期時顯示警告。"""
         fresh = get_text(self.show_page(taiwan_time(date(2027, 1, 24), 12, 0)))
-        self.assertIn("依班表計算", fresh)
-        self.assertIn("資料日期：2026-12-25", fresh)
+        self.assertNotIn("資料日期：", fresh)
         self.assertNotIn("班表已過期", fresh)
         expired = get_text(self.show_page(taiwan_time(date(2027, 1, 25), 12, 0)))
         self.assertIn("班表已過期", expired)
