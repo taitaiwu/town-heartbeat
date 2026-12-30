@@ -272,9 +272,9 @@ HEART_LIMITS = """
 - **尚未納入幸福巴士，** 實際的交通服務可能比圖上多。
 """
 
-# 「鄉鎮病歷」一開始顯示的鄉鎮市與對照的鄉鎮市
+# 「鄉鎮病歷」一開始顯示的鄉鎮市
 DEFAULT_PROFILE_TOWN = "大城鄉"
-DEFAULT_COMPARE_TOWN = "員林市"
+# 對照是選用的，一開始不對照
 NO_COMPARE = "不對照"
 
 # 只有查到資料的鄉鎮才寫派出所，其他鄉鎮不顯示，也不能寫成「夜間有駐警」。
@@ -1984,7 +1984,7 @@ PROFILE_SECTIONS = {
         ("有學生的國小", lambda row: f"{row['schools']} 所", None, None),
     ],
 }
-# 次要的資料，預設收合
+# 次要的資料，放在最後
 BASIC_ROWS = [
     ("診所", lambda row: f"{row['clinics']} 家", None, None),
     ("每千人診所", lambda row: f"{row['clinic_rate']:.2f} 家", "clinic_rate", "多少"),
@@ -2050,7 +2050,7 @@ def ProfileHeart(town, trips, untimed_count, now):
 def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
     """鄉鎮病歷：一個鄉鎮市的人口、班次、學校與夜間服務，可和另一個鄉鎮市對照。"""
     town, set_town = solara.use_state(first_town or DEFAULT_PROFILE_TOWN)
-    chosen, set_chosen = solara.use_state(DEFAULT_COMPARE_TOWN)
+    chosen, set_chosen = solara.use_state(NO_COMPARE)
     # 選到同一個鄉鎮市時不對照
     compare = None if chosen in (NO_COMPARE, town) else chosen
     today = now.date()
@@ -2071,7 +2071,7 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
         with solara.Column(classes=["card", "area-summary"]):
             solara.Text("這個鄉鎮市，過得怎麼樣？", classes=["card-title"])
             solara.Select("選擇鄉鎮市", values=TOWNS, value=town, on_value=set_town)
-            solara.Select("和誰對照？", values=[NO_COMPARE] + TOWNS, value=chosen, on_value=set_chosen)
+            solara.Select("和其他鄉鎮市對照（可不選）", values=[NO_COMPARE] + TOWNS, value=chosen, on_value=set_chosen)
 
             with solara.Div(style={"display": "flex", "gap": "12px", "align-items": "center"}):
                 # 班表過期後，不再判斷現在有沒有車
@@ -2112,9 +2112,9 @@ def TownProfile(now, data_date, expired, first_town, on_find_bus, on_refresh):
                             solara.Text(SCHOOL_NOTES[town])
                     if title == "天黑以後" and town in POLICE_NOTES:
                         solara.Text(f"{POLICE_NOTES[town]}自 2026 年 8 月 1 日起，每日午夜至上午 8 時不駐警，仍可撥 110。")
-            with solara.Column(classes=["clear"]):
-                with solara.Details("基本資料：診所、牙醫、消防分隊"):
-                    ProfileTable(BASIC_ROWS, values, town, compare)
+            with solara.Column(classes=["card"]):
+                solara.Text("基本資料", classes=["card-title"])
+                ProfileTable(BASIC_ROWS, values, town, compare)
 
     with solara.Column(classes=["card"]):
         solara.Text(

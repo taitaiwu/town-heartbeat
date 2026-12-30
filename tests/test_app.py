@@ -1067,8 +1067,10 @@ class ProfileTest(unittest.TestCase):
         box, text = self.show()
         for expected in ("大城鄉　52.0 歲", "14,146 人，5 年瘦了 12.2%", "「瘦了」指人口減少", "病歷摘要", "57 人", "238 人", "4.2 人", "−28.7%",
                          "39 班", "全縣居中，第 13 少", "4.9%", "西港派出所", "5 年前是 5 所",
-                         "對照：員林市 44.0 歲", "全縣並列最少", "消防分隊", "不是即時資料"):
+                         "基本資料", "全縣並列最少", "牙醫診所", "消防分隊", "不是即時資料"):
             self.assertIn(expected, text)
+        # 一開始不對照，選了才出現
+        self.assertNotIn("對照：", text)
         click_button(box, "查大城鄉的今晚末班車")
         self.assertEqual(self.found, ["大城鄉"])
 
@@ -1082,13 +1084,15 @@ class ProfileTest(unittest.TestCase):
                 self.assertEqual("不駐警" in text, town in app.POLICE_NOTES)
                 self.assertEqual("民靖" in text, town == "竹塘鄉")
 
-    def test_population_growth_and_no_compare(self):
+    def test_population_growth_and_compare(self):
         box, text = self.show(town="大村鄉")
         self.assertIn("5 年胖了 1.2%", text)
         self.assertIn("「胖了」指人口增加", text)
-        self.assertNotIn("對照：", self.choose(box, "和誰對照？", app.NO_COMPARE))
+        label = "和其他鄉鎮市對照（可不選）"
+        self.assertIn("對照：員林市 44.0 歲", self.choose(box, label, "員林市"))
+        self.assertNotIn("對照：", self.choose(box, label, app.NO_COMPARE))
         # 和自己對照時，只顯示一欄
-        self.assertNotIn("對照：", self.choose(box, "和誰對照？", "大村鄉"))
+        self.assertNotIn("對照：", self.choose(box, label, "大村鄉"))
 
     def test_fire_stations_are_not_ranked(self):
         rows = {row[0]: row for row in app.BASIC_ROWS}
