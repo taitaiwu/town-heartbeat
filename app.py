@@ -120,8 +120,8 @@ LAYOUT_CSS = """
     .area-summary { grid-area: summary; }
     .area-heart { grid-area: heart; }
     .area-sections { grid-area: sections; }
-    /* 比例表有 26 列，比地圖長很多：右欄配合地圖的高度，表格在卡片裡捲動 */
-    .map-layout .area-details { contain: size; overflow-y: auto; }
+    /* 比例表分成左右兩半 */
+    .area-tables { display: grid; gap: 32px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 /* 「鄉鎮病歷」的表格要夠寬才排兩欄，否則文字會擠在一起 */
 @media (min-width: 1200px) {
@@ -1407,6 +1407,16 @@ def make_bus_data(data, now):
     }
 
 
+def split_area_table(table, screen_width):
+    """電腦上把排好的比例表分成左右兩半，各自保留標題列；手機上維持一張。"""
+    if screen_width < WIDE_SCREEN:
+        return [table]
+    lines = table.splitlines()
+    header, body = lines[:2], lines[2:]
+    half = math.ceil(len(body) / 2)
+    return ["\n".join(header + part) for part in (body[:half], body[half:])]
+
+
 def make_area_table(rows):
     """把各鄉鎮市全天與入夜後的比例排成 Markdown 表格，入夜後比例低的排前面。"""
     areas = {(row["town"], row["period"]): row for row in rows}
@@ -1508,7 +1518,7 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
         # 頁面可能已經開了很久，要用現在的時間重新計算
         on_refresh()
 
-    # 手機上由上往下是選項、地圖、比例表；電腦上地圖在左，其他在右
+    # 手機上由上往下是選項、地圖、公車說明；電腦上地圖在左，其他在右。比例表在下方整排
     with solara.Div(classes=["two-columns", "map-layout"]):
         with solara.Column(classes=["card", "area-controls"]):
             solara.Text("入夜後，還有多少土地在公車站附近？", classes=["card-title"])
@@ -1542,8 +1552,12 @@ def ServiceMap(now, use_snapshot, on_use_snapshot, on_refresh, screen_width=0):
                 BusPanel(data, task.error, len(shown), len(vehicles), is_moving=use_bus_map)
                 if live.is_live_enabled():
                     solara.Switch(label="改看快照（展示用）", value=use_snapshot, on_value=on_use_snapshot)
-
-            solara.Markdown(f"**{day_type}服務範圍占各鄉鎮市面積的比例**（入夜後比例低的排前面）\n\n" + make_area_table(rows))
+    with solara.Column(classes=["card"]):
+        solara.Text(f"{day_type}服務範圍占各鄉鎮市面積的比例", classes=["card-title"])
+        solara.Text("入夜後比例低的排前面。", classes=["note"])
+        with solara.Div(classes=["area-tables"]):
+            for part in split_area_table(make_area_table(rows), screen_width):
+                solara.Markdown(part)
     with solara.Column(classes=["card"]):
         solara.Text(
             f"服務範圍依班表計算，不是即時資料｜TDX｜班表日期：{rows[0]['data_date']}",

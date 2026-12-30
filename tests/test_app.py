@@ -697,6 +697,15 @@ class MapTest(unittest.TestCase):
         # 入夜後比例最低的排第一
         self.assertEqual(table.splitlines()[2], "| 大城鄉 | 15.2%（9.7 km²） | 4.9%（3.1 km²） |")
 
+    def test_area_table_is_split_on_wide_screens(self):
+        """電腦上分成兩半，手機上是一張；鄉鎮市與順序都不變。"""
+        table = app.make_area_table(timetable.list_service_areas("平日"))
+        self.assertEqual(app.split_area_table(table, 375), [table])
+        left, right = [part.splitlines() for part in app.split_area_table(table, app.WIDE_SCREEN)]
+        self.assertEqual((len(left), len(right)), (2 + 13, 2 + 13))
+        self.assertEqual(left[:2], right[:2])
+        self.assertEqual(left + right[2:], table.splitlines())
+
 
 class BusLayerTest(unittest.TestCase):
     """檢查地圖上的公車光標。資料都是假的，不會連網。"""
