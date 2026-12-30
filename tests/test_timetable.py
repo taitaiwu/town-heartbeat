@@ -462,6 +462,73 @@ class RealDataTest(unittest.TestCase):
         self.assertEqual(timetable.get_taiwan_now().utcoffset(), timedelta(hours=8))
 
 
+class DetourTest(unittest.TestCase):
+    """用真實班表檢查改道期間不停靠的班次。"""
+
+    def test_skipped_period(self):
+        """12/31 中午到 1/3 不停靠，只限公告列出的路線與站牌。"""
+        noon = taiwan_time(date(2026, 12, 31), 12, 0)
+        self.assertFalse(timetable.is_skipped("6290", "鹿港鎮公所", noon - timedelta(minutes=1)))
+        self.assertTrue(timetable.is_skipped("6290", "鹿港鎮公所", noon))
+        self.assertTrue(timetable.is_skipped("6290", "舊台糖火車站", taiwan_time(date(2027, 1, 3), 23, 59)))
+        self.assertFalse(timetable.is_skipped("6290", "舊台糖火車站", taiwan_time(date(2027, 1, 4), 0, 0)))
+        self.assertFalse(timetable.is_skipped("6290", "鹿港站", noon))
+        self.assertFalse(timetable.is_skipped("6900", "鹿港鎮公所", noon))
+
+    def test_last_bus_uses_other_route(self):
+        """施工期間，中小企銀往彰化的末班車改成 6900；結束後回到 6906。"""
+        for day, expected in ((date(2026, 12, 30), ("6900", "21:21")), (date(2027, 1, 4), ("6906", "21:44"))):
+            last = timetable.find_buses("中小企銀", "彰化", taiwan_time(day, 12, 0))["last_bus"]
+            self.assertEqual((last["route_name"], f"{last['departure']:%H:%M}"), expected)
+
+    def test_missing_trips(self):
+        """元旦 6290 全天不停靠鹿港鎮公所，沒有時刻的班次也不列；鹿港站照常列出。"""
+        noon = taiwan_time(date(2027, 1, 1), 12, 0)
+        result = timetable.find_buses("臺中車站(復興路)", "鹿港鎮公所", noon)
+        self.assertEqual((result["status"], result["missing_trips"]), (timetable.STATUS_NO_SERVICE, []))
+        result = timetable.find_buses("臺中車站(復興路)", "鹿港站", noon)
+        self.assertEqual(result["status"], timetable.STATUS_NO_TIME)
+        self.assertTrue(result["missing_trips"])
+
+    def test_no_direct_bus(self):
+        """直達車全部不停靠時，當天沒有班次，並找出恢復後的首班車。"""
+        result = timetable.find_buses("下見口", "市公所", taiwan_time(date(2026, 12, 31), 12, 0))
+        self.assertEqual(result["status"], timetable.STATUS_NO_SERVICE)
+        self.assertEqual(len(result["detours"]), 1)
+        self.assertEqual(result["next_first_bus"]["departure"].date(), date(2027, 1, 1))
+
+    def test_construction_ends_after_new_years_eve(self):
+        """彰化客運的施工改道到 12/31 為止，出發站與家鄉站都要檢查。"""
+        skipped = set(timetable.DETOURS[1]["routes"])
+        for origin, home in (("民生路口", "鹿港乘車處"), ("鹿港乘車處", "民生國小")):
+            before = timetable.get_departures(origin, home, date(2026, 12, 31))
+            after = timetable.get_departures(origin, home, date(2027, 1, 1))
+            self.assertFalse(skipped & {trip["route_name"] for trip in before})
+            self.assertTrue(skipped & {trip["route_name"] for trip in after})
+
+    def test_notice_period(self):
+        """開始前一天提醒，結束後消失；沒有相關路線的兩站不提醒。"""
+        def count(origin, home, day, hour):
+            return len(timetable.list_detours(origin, home, taiwan_time(day, hour, 0)))
+
+        taichung = "臺中車站(復興路)"
+        self.assertEqual(count(taichung, "鹿港鎮公所", date(2026, 12, 30), 11), 0)
+        self.assertEqual(count(taichung, "鹿港鎮公所", date(2026, 12, 30), 12), 1)
+        self.assertEqual(count(taichung, "鹿港鎮公所", date(2027, 1, 3), 23), 1)
+        self.assertEqual(count(taichung, "鹿港鎮公所", date(2027, 1, 4), 0), 0)
+        self.assertEqual(count(taichung, "鹿港站", date(2027, 1, 1), 12), 0)
+        # 6290 往臺中方向在縣內只能上車，不是這兩站的直達車
+        self.assertEqual(count("鹿港鎮公所", "福興鄉公所", date(2027, 1, 1), 12), 0)
+        self.assertEqual(count("二林轉運站", "西港", date(2026, 12, 31), 12), 0)
+
+    def test_names_exist_in_timetable(self):
+        """公告的路線與站名都要能對到班表，避免打錯字而沒有作用。"""
+        for detour in timetable.DETOURS:
+            for stop in detour["stops"]:
+                rows = timetable.run_query("SELECT DISTINCT route_name FROM stop_times WHERE stop_name = ?", [stop])
+                self.assertTrue({row["route_name"] for row in rows} & set(detour["routes"]), stop)
+
+
 class DirectRouteTest(unittest.TestCase):
     """檢查直達路線，用來對應即時資料。"""
 

@@ -13,6 +13,7 @@
     list_origin_routes(home)
     list_direct_routes(origin, home) 兩站之間的直達路線，用來對應即時資料
     find_buses(origin, home, now)    下一班車、末班車、狀態與缺少時刻的班次
+    list_detours(origin, home, now)  兩站之間進行中或一天內開始的改道公告
     list_service_areas(day_type)     各鄉全天與入夜後的服務範圍
     list_map_stops()                 地圖上的站牌
     list_town_trips(town, date)      某一天停靠某鄉的車次，用來畫心跳
@@ -53,6 +54,37 @@ MAX_DATA_AGE_DAYS = 30
 # 同一天至少幾條路線有班次停駛，才判斷為國定假日並提醒使用者。
 # 2026-12-31 只有 1 條路線的 1 班車停駛，真正的假日有 15 條以上
 MIN_SUSPENDED_ROUTES = 3
+
+# 業者公告的改道，TDX 班表沒有反映，所以人工輸入；期間結束後自動失效。
+# start 起、end 之前，routes（主要編號）的車不停靠 stops。
+# 依公路局「公路客運即時動態資訊網」各路線頁面的公告，2026-12-30 查詢
+DETOURS = [
+    {
+        "routes": ["6290"],
+        "stops": ["鹿港鎮公所", "舊台糖火車站"],
+        "start": datetime(2026, 12, 31, 12, tzinfo=TAIWAN_TIME),
+        "end": datetime(2027, 1, 4, tzinfo=TAIWAN_TIME),
+        "period": "12/31 12:00 至 1/3",
+        "reason": "元旦連假交通管制",
+        "advice": "公告建議改用鹿港站或福興鄉公所。",
+        "operator": "中鹿客運",
+        "code": "62900",
+    },
+    {
+        "routes": ["6902", "6904", "6906", "6934"],
+        "stops": ["民生路口", "民生國小", "市公所", "中小企銀"],
+        "start": datetime(2026, 12, 25, tzinfo=TAIWAN_TIME),
+        "end": datetime(2027, 1, 1, tzinfo=TAIWAN_TIME),
+        "period": "12/25 至 12/31",
+        "reason": "民生國小道路施工",
+        "advice": "公告沒有寫替代站牌，請先向業者確認。",
+        "operator": "彰化客運",
+        "code": "69020",
+    },
+]
+
+# 改道開始前多久就先提醒
+DETOUR_NOTICE_AHEAD = timedelta(days=1)
 
 
 def create_connection(data_dir, spatial_dir=SPATIAL_DIR, profile_dir=PROFILE_DIR):
@@ -345,6 +377,7 @@ def list_missing_trips(origin, home, service_date):
 
     中斷之後的站都沒有時刻，所以只要檢查家鄉站。
     runs_today 表示這班車在該營運日行駛，而且沒有停駛。
+    因改道而不停靠這兩站的班次不列；沒有到站時刻，所以用起站的發車時刻判斷。
     """
     rows = run_query(
         """
@@ -379,7 +412,7 @@ def list_missing_trips(origin, home, service_date):
         row["days"] = [row.pop(name) for name in WEEKDAY_COLUMNS]
         is_suspended = row.pop("is_suspended")
         row["runs_today"] = row["days"][service_date.weekday()] and not is_suspended
-    return rows
+    return [row for row in rows if not is_missing_trip_skipped(row, origin, home, service_date)]
 
 
 def has_suspension(service_date):
@@ -530,10 +563,45 @@ def to_datetime(service_date, minutes):
     return midnight + timedelta(minutes=minutes)
 
 
+def is_skipped(route_name, stop_name, moment):
+    """這條路線在這個時間是否因為改道，不停靠這一站。"""
+    return any(
+        route_name in detour["routes"]
+        and stop_name in detour["stops"]
+        and detour["start"] <= moment < detour["end"]
+        for detour in DETOURS
+    )
+
+
+def is_missing_trip_skipped(trip, origin, home, service_date):
+    """缺少時刻的班次在起站發車時，是否已經在改道期間。沒有發車時刻時當作照常停靠。"""
+    if not trip["start_time"]:
+        return False
+    hour, minute = trip["start_time"].split(":")
+    start = to_datetime(service_date, int(hour) * 60 + int(minute))
+    return any(is_skipped(trip["route_name"], stop, start) for stop in (origin, home))
+
+
+def list_detours(origin, home, now):
+    """列出影響這兩站直達車、而且正在進行或一天內開始的改道公告。
+
+    回傳的 routes 與 stops 只留下和這兩站有關的部分。
+    """
+    direct_routes = list_origin_routes(home).get(origin, [])
+    detours = []
+    for detour in DETOURS:
+        routes = [route for route in direct_routes if route in detour["routes"]]
+        stops = [stop for stop in (origin, home) if stop in detour["stops"]]
+        is_near = detour["start"] - DETOUR_NOTICE_AHEAD <= now < detour["end"]
+        if routes and stops and is_near:
+            detours.append({**detour, "routes": routes, "stops": stops})
+    return detours
+
+
 def get_departures(origin, home, service_date):
     """列出某個營運日從出發站到家鄉站的所有班次，依出發時間排序。
 
-    依星期幾選班次，再扣除當天停駛的班次。
+    依星期幾選班次，再扣除當天停駛，以及因改道而不停靠這兩站的班次。
     環狀路線可能經過家鄉站兩次，只留上車後先到的那一次。
     """
     rows = run_query(
@@ -579,7 +647,12 @@ def get_departures(origin, home, service_date):
     for row in rows:
         row["departure"] = to_datetime(service_date, row.pop("origin_minutes"))
         row["arrival"] = to_datetime(service_date, row.pop("home_minutes"))
-    return rows
+    return [
+        row
+        for row in rows
+        if not is_skipped(row["route_name"], origin, row["departure"])
+        and not is_skipped(row["route_name"], home, row["arrival"])
+    ]
 
 
 def keep_remaining(departures, now):
@@ -653,6 +726,7 @@ def find_buses(origin, home, now):
         outage          現在所在的斷線時段，格式見 find_outage()；還有車或查不到時為 None
         has_suspension  該營運日是否有多條路線停駛（多半是國定假日）
         missing_trips   兩站之間有直達車、但班表缺少時刻的班次；有的話末班車不能確定
+        detours         影響這兩站的改道公告，格式見 DETOURS；不停靠的班次已經扣除
     """
     if now.tzinfo is None:
         raise ValueError("now 必須帶有時區，請使用 get_taiwan_now()")
@@ -677,6 +751,7 @@ def find_buses(origin, home, now):
         "outage": None,
         "has_suspension": has_suspension(service_date),
         "missing_trips": list_missing_trips(origin, home, service_date),
+        "detours": list_detours(origin, home, now),
     }
     if remaining:
         result["next_bus"] = remaining[0]
@@ -694,6 +769,9 @@ def find_buses(origin, home, now):
     elif result["missing_trips"]:
         result["status"] = STATUS_NO_TIME
         return result
+    elif result["detours"]:
+        # 有直達車，但今天全部因為改道不停靠
+        result["status"] = STATUS_NO_SERVICE
     else:
         result["status"] = STATUS_NO_DATA
         return result

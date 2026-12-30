@@ -68,6 +68,25 @@ class BusResultTest(unittest.TestCase):
         self.assertTrue(countdown.last_estimated)
         self.assertNotIn("國定假日", text)
 
+    def test_detour_notice(self):
+        """改道期間寫明不停靠的站與來源，倒數改用其他路線的末班車。"""
+        day = date(2026, 12, 30)
+        text, countdown = self.show("中小企銀", "彰化", taiwan_time(day, 18, 0))
+        for expected in ("6902、6904、6906、6934 因民生國小道路施工改道", "不停靠「中小企銀」", "21:21"):
+            self.assertIn(expected, text)
+        self.assertNotIn("21:44", text)
+        self.assertNotIn("缺少部分班次", text)
+        self.assertEqual(countdown.last_ms, app.to_milliseconds(taiwan_time(day, 21, 21)))
+        text, _ = self.show("中小企銀", "彰化", taiwan_time(date(2027, 1, 4), 18, 0))
+        self.assertNotIn("改道", text)
+        self.assertIn("21:44", text)
+
+    def test_detour_notice_without_times(self):
+        """從臺中搭 6290 回鹿港鎮公所：班次沒有時刻，仍要提醒不停靠。"""
+        text, _ = self.show("臺中車站(復興路)", "鹿港鎮公所", taiwan_time(date(2026, 12, 31), 18, 0))
+        self.assertIn("不停靠「鹿港鎮公所」", text)
+        self.assertIn("鹿港站或福興鄉公所", text)
+
     def test_next_bus_is_last_bus(self):
         """只剩末班車時，不重複顯示同一班車。"""
         text, countdown = self.show("二林轉運站", "西港", taiwan_time(MONDAY, 18, 10))

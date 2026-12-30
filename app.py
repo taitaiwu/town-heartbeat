@@ -193,7 +193,7 @@ CITY_LIVE_URL = "https://chbus.chcg.gov.tw/driving-map"
 LIVE_URL = "https://www.taiwanbus.tw/eBUSPage/Query/QueryResult.aspx?rno={code}&lan=C"
 
 # 最重要的一條限制，直接顯示在「今晚回家」；其他的放在「使用限制」頁
-HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。**\n\n塞車、改道或臨時停駛都不會反映在這裡。"
+HOME_NOTICE = "**末班車與倒數依班表計算，不是即時動態。**\n\n塞車、臨時停駛與大部分的改道都不會反映在這裡。"
 
 # 夜間地圖：凌晨 3 點以前的車算前一晚的，否則 00:10 的班次會讓鄉鎮市從半夜亮到早上
 NIGHT_END_HOUR = 3
@@ -213,6 +213,7 @@ LIMITS = """
 - **即時到站涵蓋班表中的 54 條公路客運與 16 條市區公車。** 沒有資料不代表沒有車。
 - **推估時刻可能不準。** 業者通常只公告起站的發車時刻，中途各站是推估值，請提早到站等車。
 - **部分班次缺少時刻。** TDX 有些班次只給前幾站的時刻，查到相關路線時會顯示提醒。
+- **改道只收錄兩則公告。** 6290 的元旦管制（12/31 至 1/3）與彰化客運的民生國小施工（12/25 至 12/31），依公路局網站 2026 年 12 月 30 日的內容人工輸入；其他改道不會顯示。
 - **國定假日班次可能不同。** 停駛資料只到 2027 年 1 月 3 日，之後的假日不會出現提醒。
 - **尚未納入幸福巴士。** 查不到車，不代表當地沒有其他交通服務。
 - **同名站可能在不同地方。** 站名後面有括號時，請確認括號裡的地名。
@@ -595,6 +596,20 @@ def MissingNotice(trips, has_result):
         solara.Text("時刻是該班車起站的發車時刻，不一定是您出發站的時刻。")
 
 
+@solara.component
+def DetourNotice(detours):
+    """提醒哪些路線因為改道，不停靠出發站或家鄉站。"""
+    for detour in detours:
+        routes = "、".join(detour["routes"])
+        stops = "、".join(f"「{stop}」" for stop in detour["stops"])
+        solara.Warning(
+            f"{routes} 因{detour['reason']}改道，{detour['period']} 不停靠{stops}。{detour['advice']}"
+            "這段期間不停靠的班次，不會列為末班車。"
+        )
+        url = LIVE_URL.format(code=detour["code"])
+        solara.Markdown(f"來源：[公路局網站的{detour['operator']}公告]({url})（2026-12-30 查詢）")
+
+
 def format_stop(stop, routes):
     """在站名後面加上路線，例如「芳苑｜6710、6738…」。路線太多時只列前幾條。"""
     if not routes:
@@ -851,6 +866,8 @@ def BusResult(result, now, expired, on_refresh, is_snapshot=False):
     )
     if can_count and is_snapshot:
         SnapshotCountdown(result, now)
+
+    DetourNotice(result["detours"])
 
     if missing_trips:
         MissingNotice(missing_trips, has_result=status != timetable.STATUS_NO_TIME)
